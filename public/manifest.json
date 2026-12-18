@@ -1,0 +1,19 @@
+{
+  "name": "Email Aja — AI Universal Outreach",
+  "short_name": "Email Aja",
+  "description": "Riset target otomatis dengan AI, kelola database TiDB, dan kirim email massal dengan rotasi multi-akun.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0F1319",
+  "theme_color": "#0F1319",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

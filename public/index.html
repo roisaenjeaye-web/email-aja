@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0F1319" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Email Aja" />
+  <title>Email Aja — AI Universal Outreach</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700;800&family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- NOVAPAY-INSPIRED NAVBAR -->
+  <nav class="novanav">
+    <a href="#top" class="nav-brand">
+      <div class="nav-logo-mark">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 6l8 6 8-6" />
+          <rect x="3" y="5" width="18" height="14" rx="3" />
+        </svg>
+      </div>
+      Email Aja
+    </a>
+
+    <div class="nav-links">
+      <a href="#sec-ai">AI Riset</a>
+      <a href="#sec-tidb">TiDB</a>
+      <a href="#sec-smtp">Pengirim</a>
+      <a href="#sec-finder">Cari Target</a>
+      <a href="#sec-composer">Tulis Email</a>
+      <a href="#sec-send">Kirim</a>
+      <a href="#sec-history">Riwayat</a>
+    </div>
+
+    <div class="nav-right">
+      <span id="tidbStatusBadge" class="badge">TiDB: Belum Terhubung</span>
+      <span id="serverStatus" class="badge">Siap</span>
+      <button type="button" id="btnInstallPwa" class="btn btn-primary hidden" style="min-height:36px;padding:6px 12px;font-size:0.8rem;">Install App</button>
+      <button type="button" id="btnHamburger" class="hamburger" aria-label="Menu">
+        <span></span><span></span><span></span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- MOBILE MENU DRAWER -->
+  <div class="mobile-drawer" id="mobileDrawer">
+    <a href="#sec-ai">AI Universal Riset</a>
+    <a href="#sec-tidb">Database TiDB</a>
+    <a href="#sec-smtp">Akun Pengirim (Rotasi)</a>
+    <a href="#sec-finder">Cari Perusahaan Otomatis</a>
+    <a href="#sec-recipients">Daftar Target</a>
+    <a href="#sec-composer">Isi Email &amp; Lampiran</a>
+    <a href="#sec-send">Pengiriman &amp; Jeda</a>
+    <a href="#sec-history">Riwayat TiDB</a>
+  </div>
+
+  <div class="app-shell" id="top">
+    <header class="hero-strip">
+      <div>
+        <h1>Outreach Otomatis <span>Tanpa Batas</span></h1>
+        <p class="subtitle">Riset target pakai AI, rotasi multi-akun pengirim, database TiDB, dan siap di-install di HP maupun Desktop.</p>
+      </div>
+    </header>
+
+    <main class="grid-layout">
+      <!-- UNIVERSAL AI ASSISTANT -->
+      <section class="card card-full card-ai" id="sec-ai">
+        <div class="card-header">
+          <h2>AI Universal — Riset Target &amp; Buat Email Otomatis (Untuk Tujuan Apa Saja)</h2>
+          <span class="chip">Magang / Bisnis / Jasa / Sponsorship / Bebas</span>
+        </div>
+
+        <div class="form-group">
+          <label for="aiPromptInput">Tulis Tujuan &amp; Kriteria Target Kamu (Bebas dalam Bahasa Indonesia)</label>
+          <textarea id="aiPromptInput" rows="3" placeholder="Contoh: Cari perusahaan fintech di Jakarta untuk melamar magang IT&#10;Atau: Cari klinik gigi di Surabaya untuk menawarkan jasa pembuatan website &amp; SEO&#10;Atau: Cari brand kopi lokal di Bandung untuk ajak kolaborasi sponsorship acara kampus"></textarea>
+        </div>
+
+        <div class="ai-grid">
+          <div class="form-group">
+            <label for="aiGeminiKey">Gemini API Key (Opsional — Gratis di Google AI Studio)</label>
+            <input type="password" id="aiGeminiKey" placeholder="Kosongkan = Mode Pencarian Universal Standar" />
+          </div>
+          <div class="form-group">
+            <label for="aiSerperKey">Serper API Key (Opsional — Google Search)</label>
+            <input type="password" id="aiSerperKey" placeholder="Kosongkan = DuckDuckGo Gratis" />
+          </div>
+          <div class="form-group">
+            <label for="aiLimit">Maks Target</label>
+            <input type="number" id="aiLimit" min="1" max="30" value="10" />
+          </div>
+          <div class="form-group" style="display: flex; align-items: end;">
+            <button type="button" id="btnRunUniversalAi" class="btn btn-primary" style="width: 100%;">Riset &amp; Siapkan Email</button>
+          </div>
+        </div>
+        <div id="aiFeedback" class="feedback"></div>
+      </section>
+
+      <!-- STEP 0: TIDB DATABASE -->
+      <section class="card card-full" id="sec-tidb">
+        <div class="card-header">
+          <h2>0. Database TiDB (Cloud / MySQL-Compatible)</h2>
+          <span class="chip">Simpan Target, Template, Profil SMTP &amp; Riwayat</span>
+        </div>
+
+        <div class="tidb-grid">
+          <div class="form-group">
+            <label for="tidbHost">TiDB Host</label>
+            <input type="text" id="tidbHost" placeholder="gateway01.ap-southeast-1.prod.aws.tidbcloud.com" />
+          </div>
+          <div class="form-group">
+            <label for="tidbPort">Port</label>
+            <input type="number" id="tidbPort" value="4000" />
+          </div>
+          <div class="form-group">
+            <label for="tidbUser">User</label>
+            <input type="text" id="tidbUser" placeholder="xxxxxxxx.root" />
+          </div>
+          <div class="form-group">
+            <label for="tidbPassword">Password</label>
+            <input type="password" id="tidbPassword" placeholder="••••••••••••" />
+          </div>
+          <div class="form-group">
+            <label for="tidbDatabase">Database</label>
+            <input type="text" id="tidbDatabase" value="email_aja" />
+          </div>
+        </div>
+
+        <div class="send-actions">
+          <div class="inline-actions">
+            <label class="checkbox-label">
+              <input type="checkbox" id="tidbSsl" checked />
+              Wajib SSL/TLS (TiDB Cloud)
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="tidbSaveEnv" checked />
+              Simpan kredensial ke <code>.env</code>
+            </label>
+          </div>
+          <button type="button" id="btnConnectTiDb" class="btn btn-primary">Hubungkan &amp; Buat Tabel</button>
+        </div>
+        <div id="tidbFeedback" class="feedback"></div>
+      </section>
+
+      <!-- STEP 1: SMTP / PROVIDER -->
+      <section class="card" id="sec-smtp">
+        <div class="card-header">
+          <h2>1. Penyedia Email &amp; Pool Rotasi</h2>
+          <span class="chip">Multi-Akun Tanpa Batas</span>
+        </div>
+
+        <div class="form-group">
+          <label for="presetSelect">Pilih Preset Provider</label>
+          <select id="presetSelect"></select>
+          <small id="presetHint" class="hint"></small>
+        </div>
+
+        <div class="row-2">
+          <div class="form-group">
+            <label for="smtpHost">SMTP Host</label>
+            <input type="text" id="smtpHost" placeholder="smtp.gmail.com" />
+          </div>
+          <div class="form-group">
+            <label for="smtpPort">Port</label>
+            <input type="number" id="smtpPort" value="587" />
+          </div>
+        </div>
+
+        <div class="row-2">
+          <div class="form-group">
+            <label for="smtpUser">SMTP User / Email</label>
+            <input type="text" id="smtpUser" placeholder="kamu@gmail.com" />
+          </div>
+          <div class="form-group">
+            <label for="smtpPass">Password / App Password / API Key</label>
+            <input type="password" id="smtpPass" placeholder="••••••••••••" />
+          </div>
+        </div>
+
+        <div class="row-2">
+          <div class="form-group">
+            <label for="fromName">Nama Pengirim</label>
+            <input type="text" id="fromName" placeholder="Budi Santoso" />
+          </div>
+          <div class="form-group">
+            <label for="fromEmail">From Email (opsional jika sama dgn User)</label>
+            <input type="email" id="fromEmail" placeholder="kosongkan jika sama" />
+          </div>
+        </div>
+
+        <div class="inline-actions">
+          <label class="checkbox-label">
+            <input type="checkbox" id="smtpSecure" />
+            SSL/TLS (Port 465)
+          </label>
+          <button type="button" id="btnVerifySmtp" class="btn btn-secondary">Tes Koneksi</button>
+          <button type="button" id="btnAddToSenderPool" class="btn btn-primary">+ Tambah ke Pool Rotasi</button>
+          <button type="button" id="btnSaveSmtpProfile" class="btn btn-ghost">Simpan ke TiDB</button>
+        </div>
+
+        <div class="form-group" style="margin-top: 12px;">
+          <label for="savedSmtpSelect">Muat Profil SMTP dari TiDB</label>
+          <div class="inline-actions">
+            <select id="savedSmtpSelect" style="flex: 1;"></select>
+            <button type="button" id="btnLoadSmtpProfile" class="btn btn-ghost">Muat</button>
+            <button type="button" id="btnLoadAllSmtpToPool" class="btn btn-ghost">Muat Semua ke Pool</button>
+            <button type="button" id="btnDeleteSmtpProfile" class="btn btn-ghost">Hapus</button>
+          </div>
+        </div>
+
+        <div id="senderPoolWrap" class="table-wrap hidden">
+          <table>
+            <thead>
+              <tr>
+                <th>Akun Pengirim (Pool Rotasi: <span id="senderPoolCount">0</span>)</th>
+                <th>Host</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="senderPoolBody"></tbody>
+          </table>
+        </div>
+        <div id="smtpFeedback" class="feedback"></div>
+      </section>
+
+      <!-- STEP 2: RECIPIENTS -->
+      <section class="card" id="sec-recipients">
+        <div class="card-header">
+          <h2>2. Daftar Target Penerima</h2>
+          <span id="recipientCountBadge" class="chip">0 target</span>
+        </div>
+
+        <div class="form-group">
+          <label for="csvFile">Upload CSV (opsional)</label>
+          <div class="inline-actions">
+            <input type="file" id="csvFile" accept=".csv,.txt" style="flex:1;" />
+            <button type="button" id="btnDownloadSampleCsv" class="btn btn-ghost">Contoh CSV</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="recipientsText">Atau Paste Daftar Email / CSV di sini</label>
+          <textarea id="recipientsText" rows="6" placeholder="email,nama,perusahaan,posisi&#10;hrd@perusahaanA.com,Ibu Sinta,PT Teknologi A,Backend Intern&#10;talent@perusahaanB.com,Tim Rekrutmen,Startup B,UI/UX Intern"></textarea>
+        </div>
+
+        <div class="inline-actions">
+          <button type="button" id="btnParseRecipients" class="btn btn-secondary">Muat &amp; Validasi</button>
+          <button type="button" id="btnSaveRecipientsDb" class="btn btn-ghost">Simpan TiDB</button>
+          <button type="button" id="btnLoadRecipientsDb" class="btn btn-ghost">Muat TiDB</button>
+          <button type="button" id="btnClearRecipients" class="btn btn-ghost">Bersihkan</button>
+        </div>
+
+        <div id="recipientPreviewWrap" class="table-wrap hidden">
+          <table>
+            <thead>
+              <tr id="recipientTableHead"></tr>
+            </thead>
+            <tbody id="recipientTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- STEP 1B: AUTO COMPANY FINDER -->
+      <section class="card card-full" id="sec-finder">
+        <div class="card-header">
+          <h2>1B. Cari Perusahaan Otomatis (Magang / Sponsorship / Kemitraan)</h2>
+          <span class="chip">Otomatis cari website &amp; ekstrak email kontak</span>
+        </div>
+
+        <div class="tidb-grid">
+          <div class="form-group">
+            <label for="findMode">Tujuan Campaign</label>
+            <select id="findMode">
+              <option value="magang">Magang / Rekrutmen (HRD)</option>
+              <option value="sponsorship">Sponsorship Event / Kampus (Marketing/Brand)</option>
+              <option value="kemitraan">Kemitraan / Partnership (BD/Collab)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="findLimit">Maks Hasil</label>
+            <input type="number" id="findLimit" min="1" max="30" value="10" />
+          </div>
+          <div class="form-group">
+            <label for="findPosisi">Posisi / Topik / Nama Event</label>
+            <input type="text" id="findPosisi" placeholder="Backend Intern / Festival Teknologi" />
+          </div>
+          <div class="form-group">
+            <label for="findLokasi">Lokasi / Kota</label>
+            <input type="text" id="findLokasi" placeholder="Jakarta / Bandung / Remote" />
+          </div>
+          <div class="form-group">
+            <label for="findIndustri">Industri / Target Brand</label>
+            <input type="text" id="findIndustri" placeholder="Fintech / Bank / FMCG / Software House" />
+          </div>
+        </div>
+
+        <div class="send-actions" style="margin-top: 0;">
+          <div class="form-group" style="min-width: 260px; flex:1; margin-bottom: 0;">
+            <input type="password" id="findSerperKey" placeholder="Serper API Key (opsional — kosongkan = Mode Gratis)" />
+          </div>
+          <div class="inline-actions">
+            <button type="button" id="btnFindCompanies" class="btn btn-primary">Cari Perusahaan &amp; Email</button>
+            <button type="button" id="btnAddFoundToTargets" class="btn btn-secondary" disabled>Masukkan Terpilih ke Daftar Target</button>
+          </div>
+        </div>
+        <div id="finderFeedback" class="feedback"></div>
+
+        <div id="finderResultsWrap" class="table-wrap hidden">
+          <table>
+            <thead>
+              <tr>
+                <th><input type="checkbox" id="finderSelectAll" checked /></th>
+                <th>Perusahaan</th>
+                <th>Email Ditemukan</th>
+                <th>Posisi</th>
+                <th>Sumber Website</th>
+              </tr>
+            </thead>
+            <tbody id="finderTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- STEP 3: COMPOSER & ATTACHMENTS -->
+      <section class="card card-full" id="sec-composer">
+        <div class="card-header">
+          <h2>3. Isi Email &amp; Lampiran (PDF / File)</h2>
+          <span class="chip">Variabel: {{nama}}, {{perusahaan}}, {{posisi}}, {{catatan}}</span>
+        </div>
+
+        <div class="row-2">
+          <div>
+            <div class="form-group">
+              <label for="builtinTemplateSelect">Template Cepat Bawaan</label>
+              <select id="builtinTemplateSelect">
+                <option value="">-- Pilih Preset Template --</option>
+                <option value="magang">Lamaran Magang / Kerja (Lampiran CV PDF)</option>
+                <option value="sponsorship">Pengajuan Sponsorship Event (Lampiran Proposal PDF)</option>
+                <option value="kemitraan">Penawaran Kemitraan / Partnership B2B</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="emailSubject">Subject Email</label>
+              <input type="text" id="emailSubject" value="Lamaran Magang {{posisi}} - {{perusahaan}}" />
+            </div>
+
+            <div class="form-group">
+              <label for="emailBody">Isi Email</label>
+              <textarea id="emailBody" rows="10">Halo {{nama}},
+
+Perkenalkan saya [Nama Kamu], mahasiswa/fresh graduate yang sangat tertarik untuk melamar posisi magang {{posisi}} di {{perusahaan}}.
+
+Bersama email ini saya lampirkan CV (PDF) dan portofolio untuk bahan pertimbangan Bapak/Ibu. Besar harapan saya dapat berdiskusi lebih lanjut mengenai kesempatan berkontribusi di {{perusahaan}}.
+
+Terima kasih atas waktu dan perhatiannya.
+
+Hormat saya,
+[Nama Kamu]
+[No. HP / LinkedIn]</textarea>
+            </div>
+
+            <div class="row-2">
+              <div class="form-group">
+                <label for="replyTo">Reply-To (opsional)</label>
+                <input type="email" id="replyTo" placeholder="email-balasan@gmail.com" />
+              </div>
+              <div class="form-group">
+                <label class="checkbox-label" style="margin-top: 26px;">
+                  <input type="checkbox" id="isHtml" />
+                  Kirim sebagai HTML murni
+                </label>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="savedTemplateSelect">Template Tersimpan (TiDB)</label>
+              <div class="inline-actions">
+                <select id="savedTemplateSelect" style="flex: 1;"></select>
+                <button type="button" id="btnLoadTemplate" class="btn btn-ghost">Muat</button>
+                <button type="button" id="btnSaveTemplate" class="btn btn-ghost">Simpan</button>
+                <button type="button" id="btnDeleteTemplate" class="btn btn-ghost">Hapus</button>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="form-group">
+              <label for="attachments">Lampiran File (CV PDF, Proposal, Portofolio — maks 15MB/file)</label>
+              <input type="file" id="attachments" multiple accept=".pdf,.doc,.docx,.png,.jpg,.jpeg,.zip" />
+              <ul id="attachmentList" class="file-list"></ul>
+            </div>
+
+            <div class="preview-box">
+              <div class="preview-title">Live Preview (Target #1)</div>
+              <div class="preview-subject" id="previewSubject">-</div>
+              <div class="preview-body" id="previewBody">-</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- STEP 4: SEND & MONITOR -->
+      <section class="card card-full" id="sec-send">
+        <div class="card-header">
+          <h2>4. Pengiriman &amp; Jeda Anti-Spam</h2>
+          <span class="chip" id="estimateBadge">Estimasi waktu: -</span>
+        </div>
+
+        <div class="controls-bar">
+          <div class="form-group compact">
+            <label for="delaySeconds">Jeda per Email (detik)</label>
+            <input type="number" id="delaySeconds" min="0" max="120" value="5" />
+          </div>
+          <div class="form-group compact">
+            <label for="jitterSeconds">Acak Tambahan (detik)</label>
+            <input type="number" id="jitterSeconds" min="0" max="60" value="3" />
+          </div>
+          <div class="form-group compact">
+            <label for="batchSize">Istirahat Tiap (N email)</label>
+            <input type="number" id="batchSize" min="0" max="500" value="25" title="0 = tanpa jeda batch" />
+          </div>
+          <div class="form-group compact">
+            <label for="batchPauseSeconds">Durasi Istirahat (detik)</label>
+            <input type="number" id="batchPauseSeconds" min="0" max="600" value="30" />
+          </div>
+          <div class="form-group compact">
+            <label for="testEmail">Kirim 1 Tes ke Email Sendiri</label>
+            <div class="inline-actions">
+              <input type="email" id="testEmail" placeholder="emailkamu@gmail.com" style="flex:1;" />
+              <button type="button" id="btnSendTest" class="btn btn-secondary">Kirim Tes</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="send-actions">
+          <div class="inline-actions">
+            <label class="checkbox-label">
+              <input type="checkbox" id="dryRun" />
+              Mode Simulasi (Dry Run)
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="skipPreviouslySent" checked />
+              Lewati email yang sudah pernah terkirim (TiDB)
+            </label>
+          </div>
+          <div class="inline-actions">
+            <button type="button" id="btnRetryFailed" class="btn btn-ghost">Muat Ulang yg Gagal</button>
+            <button type="button" id="btnExportLogs" class="btn btn-ghost">Export Log CSV</button>
+            <button type="button" id="btnStartSend" class="btn btn-primary">Mulai Kirim Semua</button>
+            <button type="button" id="btnCancelSend" class="btn btn-danger" disabled>Hentikan</button>
+          </div>
+        </div>
+
+        <div id="sendFeedback" class="feedback"></div>
+
+        <div class="progress-wrap">
+          <div class="progress-stats">
+            <span id="progressText">0 / 0 diproses</span>
+            <span id="progressCounts">Terkirim: 0 | Gagal: 0</span>
+          </div>
+          <div class="progress-bar">
+            <div id="progressFill" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <div class="log-box">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Email</th>
+                <th>Perusahaan</th>
+                <th>Status</th>
+                <th>Keterangan</th>
+              </tr>
+            </thead>
+            <tbody id="logTableBody">
+              <tr>
+                <td colspan="5" class="muted center">Belum ada aktivitas pengiriman.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- STEP 5: TIDB HISTORY -->
+      <section class="card card-full" id="sec-history">
+        <div class="card-header">
+          <h2>5. Riwayat Pengiriman Tersimpan (TiDB)</h2>
+          <button type="button" id="btnRefreshHistory" class="btn btn-ghost">Refresh Riwayat</button>
+        </div>
+
+        <div class="log-box">
+          <table>
+            <thead>
+              <tr>
+                <th>Job ID</th>
+                <th>Subject</th>
+                <th>Status</th>
+                <th>Terkirim / Total</th>
+                <th>Waktu Mulai</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="historyTableBody">
+              <tr>
+                <td colspan="6" class="muted center">Hubungkan TiDB untuk melihat riwayat pengiriman.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

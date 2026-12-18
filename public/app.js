@@ -1,0 +1,939 @@
+const state = {
+  presets: [],
+  recipients: [],
+  columns: [],
+  foundCompanies: [],
+  senderPool: [],
+  smtpProfiles: [],
+  templates: [],
+  currentLogs: [],
+  dbConnected: false,
+  pollTimer: null
+};
+
+const el = (id) => document.getElementById(id);
+
+function setFeedback(id, message, isError = false) {
+  const node = el(id);
+  node.textContent = message || '';
+  node.className = 'feedback ' + (message ? (isError ? 'err' : 'ok') : '');
+}
+
+function renderTemplateClient(tpl, vars = {}) {
+  const norm = {};
+  for (const [k, v] of Object.entries(vars)) {
+    norm[String(k).trim().toLowerCase()] = v == null ? '' : String(v);
+  }
+  return String(tpl || '').replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_, rawKey) => {
+    const key = rawKey.trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(norm, key) ? norm[key] : '';
+  });
+}
+
+function getSmtpConfig() {
+  return {
+    host: el('smtpHost').value.trim(),
+    port: Number(el('smtpPort').value) || 587,
+    secure: el('smtpSecure').checked,
+    user: el('smtpUser').value.trim(),
+    pass: el('smtpPass').value
+  };
+}
+
+function updatePreview() {
+  const sample = state.recipients[0] || {
+    email: 'hrd@contoh.com',
+    nama: 'Ibu Sinta',
+    perusahaan: 'PT Teknologi Maju',
+    posisi: 'Software Engineering Intern'
+  };
+  el('previewSubject').textContent = renderTemplateClient(el('emailSubject').value, sample);
+  el('previewBody').textContent = renderTemplateClient(el('emailBody').value, sample);
+  updateEstimate();
+}
+
+function updateEstimate() {
+  const count = state.recipients.length;
+  const delay = Number(el('delaySeconds').value) || 0;
+  const jitter = Number(el('jitterSeconds').value) || 0;
+  if (!count) {
+    el('estimateBadge').textContent = 'Estimasi waktu: -';
+    return;
+  }
+  const avgSec = (count - 1) * (delay + jitter / 2);
+  const mins = Math.floor(avgSec / 60);
+  const secs = Math.round(avgSec % 60);
+  el('estimateBadge').textContent = `Estimasi waktu: ~${mins}m ${secs}d (${count} email)`;
+}
+
+function renderRecipientsTable() {
+  el('recipientCountBadge').textContent = `${state.recipients.length} target`;
+  const wrap = el('recipientPreviewWrap');
+  if (!state.recipients.length) {
+    wrap.classList.add('hidden');
+    updatePreview();
+    return;
+  }
+
+  wrap.classList.remove('hidden');
+  const cols = state.columns.length ? state.columns : Object.keys(state.recipients[0]);
+
+  el('recipientTableHead').innerHTML = cols.map((c) => `<th>${c}</th>`).join('');
+  el('recipientTableBody').innerHTML = state.recipients
+    .slice(0, 50)
+    .map((r) => `<tr>${cols.map((c) => `<td>${escapeHtml(r[c] || '')}</td>`).join('')}</tr>`)
+    .join('');
+
+  updatePreview();
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+async function loadPresets() {
+  const res = await fetch('/api/presets');
+  const data = await res.json();
+  state.presets = data.presets || [];
+
+  const select = el('presetSelect');
+  select.innerHTML = state.presets
+    .map((p) => `<option value="${p.id}">${p.label} — [${p.tier}]</option>`)
+    .join('');
+
+  select.addEventListener('change', () => applyPreset(select.value));
+  applyPreset(select.value);
+
+  if (data.defaults?.user) el('smtpUser').value = data.defaults.user;
+}
+
+function applyPreset(presetId) {
+  const preset = state.presets.find((p) => p.id === presetId);
+  if (!preset) return;
+  if (preset.host) el('smtpHost').value = preset.host;
+  el('smtpPort').value = preset.port || 587;
+  el('smtpSecure').checked = Boolean(preset.secure);
+  el('presetHint').textContent = preset.hint || '';
+}
+
+async function verifySmtpConnection() {
+  setFeedback('smtpFeedback', 'Menguji koneksi SMTP...');
+  try {
+    const res = await fetch('/api/verify-smtp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(getSmtpConfig())
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Gagal verifikasi');
+    setFeedback('smtpFeedback', data.message, false);
+  } catch (err) {
+    setFeedback('smtpFeedback', err.message, true);
+  }
+}
+
+async function parseRecipientsFromText() {
+  const text = el('recipientsText').value.trim();
+  if (!text) {
+    state.recipients = [];
+    renderRecipientsTable();
+    return;
+  }
+  const res = await fetch('/api/parse-csv', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text })
+  });
+  const data = await res.json();
+  if (data.ok) {
+    state.recipients = data.recipients;
+    state.columns = data.columns;
+    renderRecipientsTable();
+    if (data.duplicatesRemoved > 0) {
+      el('recipientCountBadge').textContent = `${data.recipients.length} target (${data.duplicatesRemoved} duplikat dibuang)`;
+    }
+  }
+}
+
+async function handleCsvUpload(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const form = new FormData();
+  form.append('file', file);
+  const res = await fetch('/api/parse-csv', { method: 'POST', body: form });
+  const data = await res.json();
+  if (data.ok) {
+    state.recipients = data.recipients;
+    state.columns = data.columns;
+    renderRecipientsTable();
+    if (data.duplicatesRemoved > 0) {
+      el('recipientCountBadge').textContent = `${data.recipients.length} target (${data.duplicatesRemoved} duplikat dibuang)`;
+    }
+  } else {
+    alert(data.error || 'Gagal membaca file CSV');
+  }
+}
+
+function downloadSampleCsv() {
+  const csv = [
+    'email,nama,perusahaan,posisi',
+    'hrd@perusahaan-a.com,Ibu Sinta,PT Teknologi Nusantara,Backend Intern',
+    'career@startup-b.id,Tim Rekrutmen,Startup Inovasi,Frontend Intern',
+    'magang@korporasi-c.co.id,Pak Budi,Korporasi C,Data Analyst Intern'
+  ].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'contoh-target-magang.csv';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function buildFormDataWithAttachments() {
+  const form = new FormData();
+  const files = el('attachments').files;
+  for (const file of files) {
+    form.append('attachments', file);
+  }
+  form.append('smtpConfig', JSON.stringify(getSmtpConfig()));
+  form.append('fromName', el('fromName').value.trim());
+  form.append('fromEmail', el('fromEmail').value.trim());
+  form.append('replyTo', el('replyTo').value.trim());
+  form.append('subject', el('emailSubject').value);
+  form.append('body', el('emailBody').value);
+  form.append('isHtml', String(el('isHtml').checked));
+  return form;
+}
+
+async function sendTestEmail() {
+  const testEmail = el('testEmail').value.trim();
+  if (!testEmail) {
+    setFeedback('sendFeedback', 'Masukkan alamat email tujuan tes terlebih dahulu.', true);
+    return;
+  }
+  setFeedback('sendFeedback', 'Mengirim email tes...');
+  try {
+    const form = buildFormDataWithAttachments();
+    form.append('testEmail', testEmail);
+    form.append('sampleRecipient', JSON.stringify(state.recipients[0] || {
+      email: testEmail,
+      nama: 'Budi (Test)',
+      perusahaan: 'PT Contoh Indonesia',
+      posisi: 'Software Intern'
+    }));
+
+    const res = await fetch('/api/send-test', { method: 'POST', body: form });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Gagal kirim tes');
+    setFeedback('sendFeedback', data.message, false);
+  } catch (err) {
+    setFeedback('sendFeedback', err.message, true);
+  }
+}
+
+async function startBulkJob() {
+  if (!state.recipients.length) {
+    setFeedback('sendFeedback', 'Daftar target penerima masih kosong. Klik "Muat & Validasi Daftar" dulu.', true);
+    return;
+  }
+
+  setFeedback('sendFeedback', 'Memulai antrean pengiriman...');
+  const form = buildFormDataWithAttachments();
+  form.append('recipients', JSON.stringify(state.recipients));
+  if (state.senderPool.length > 0) {
+    form.append('senderAccounts', JSON.stringify(state.senderPool));
+  }
+  form.append('delaySeconds', el('delaySeconds').value);
+  form.append('jitterSeconds', el('jitterSeconds').value);
+  form.append('batchSize', el('batchSize').value);
+  form.append('batchPauseSeconds', el('batchPauseSeconds').value);
+  form.append('skipPreviouslySent', String(el('skipPreviouslySent').checked));
+  form.append('dryRun', String(el('dryRun').checked));
+
+  try {
+    const res = await fetch('/api/start-job', { method: 'POST', body: form });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Gagal memulai pengiriman');
+
+    const skipInfo = data.skippedCount > 0 ? ` (${data.skippedCount} dilewati karena sudah pernah terkirim)` : '';
+    setFeedback('sendFeedback', `Pengiriman berjalan untuk ${data.total} target${skipInfo}...`, false);
+    startPolling();
+  } catch (err) {
+    setFeedback('sendFeedback', err.message, true);
+  }
+}
+
+async function cancelBulkJob() {
+  await fetch('/api/cancel-job', { method: 'POST' });
+}
+
+function startPolling() {
+  if (state.pollTimer) clearInterval(state.pollTimer);
+  pollJobStatus();
+  state.pollTimer = setInterval(pollJobStatus, 1000);
+}
+
+async function pollJobStatus() {
+  try {
+    const res = await fetch('/api/job-status');
+    const { job } = await res.json();
+    if (!job) return;
+
+    const processed = job.sent + job.failed;
+    const pct = job.total > 0 ? Math.round((processed / job.total) * 100) : 0;
+
+    el('progressText').textContent = `${processed} / ${job.total} diproses (${pct}%)`;
+    el('progressCounts').textContent = `Terkirim: ${job.sent} | Gagal: ${job.failed}`;
+    el('progressFill').style.width = `${pct}%`;
+
+    const isRunning = job.status === 'running';
+    el('btnStartSend').disabled = isRunning;
+    el('btnCancelSend').disabled = !isRunning;
+
+    const badge = el('serverStatus');
+    if (job.status === 'running') {
+      badge.textContent = job.dryRun ? 'Simulasi Berjalan' : 'Mengirim...';
+      badge.className = 'badge badge-running';
+    } else if (job.status === 'completed') {
+      badge.textContent = 'Selesai';
+      badge.className = 'badge badge-success';
+      clearInterval(state.pollTimer);
+      setFeedback('sendFeedback', `Selesai! Terkirim: ${job.sent}, Gagal: ${job.failed}.`, job.failed > 0);
+      if (state.dbConnected) refreshTiDbHistory();
+    } else if (job.status === 'cancelled') {
+      badge.textContent = 'Dibatalkan';
+      badge.className = 'badge badge-danger';
+      clearInterval(state.pollTimer);
+      setFeedback('sendFeedback', 'Pengiriman dibatalkan oleh pengguna.', true);
+    } else if (job.status === 'error') {
+      badge.textContent = 'Error';
+      badge.className = 'badge badge-danger';
+      clearInterval(state.pollTimer);
+    }
+
+    if (job.logs && job.logs.length) {
+      state.currentLogs = job.logs;
+      el('logTableBody').innerHTML = [...job.logs]
+        .reverse()
+        .map(
+          (l) => `<tr>
+            <td>${l.index}</td>
+            <td>${escapeHtml(l.email)}</td>
+            <td>${escapeHtml(l.perusahaan || '-')}</td>
+            <td class="${l.status === 'sent' ? 'status-sent' : 'status-failed'}">${l.status.toUpperCase()}</td>
+            <td>${escapeHtml(l.message)}</td>
+          </tr>`
+        )
+        .join('');
+    }
+  } catch (_) {
+    // Ignore transient polling errors
+  }
+}
+
+function renderAttachmentsList() {
+  const files = Array.from(el('attachments').files || []);
+  el('attachmentList').innerHTML = files
+    .map((f) => `<li>📄 ${escapeHtml(f.name)} (${(f.size / 1024).toFixed(1)} KB)</li>`)
+    .join('');
+}
+
+// Event bindings
+el('btnVerifySmtp').addEventListener('click', verifySmtpConnection);
+el('btnParseRecipients').addEventListener('click', parseRecipientsFromText);
+el('btnClearRecipients').addEventListener('click', () => {
+  el('recipientsText').value = '';
+  el('csvFile').value = '';
+  state.recipients = [];
+  renderRecipientsTable();
+});
+el('csvFile').addEventListener('change', handleCsvUpload);
+el('btnDownloadSampleCsv').addEventListener('click', downloadSampleCsv);
+el('attachments').addEventListener('change', renderAttachmentsList);
+el('emailSubject').addEventListener('input', updatePreview);
+el('emailBody').addEventListener('input', updatePreview);
+el('delaySeconds').addEventListener('input', updateEstimate);
+el('jitterSeconds').addEventListener('input', updateEstimate);
+el('btnSendTest').addEventListener('click', sendTestEmail);
+el('btnStartSend').addEventListener('click', startBulkJob);
+el('btnCancelSend').addEventListener('click', cancelBulkJob);
+
+// ==================== TiDB Functions ====================
+
+function updateTiDbBadge(connected, host = '') {
+  state.dbConnected = connected;
+  const badge = el('tidbStatusBadge');
+  if (connected) {
+    badge.textContent = `TiDB: Terhubung (${host || 'OK'})`;
+    badge.className = 'badge badge-success';
+  } else {
+    badge.textContent = 'TiDB: Belum Terhubung';
+    badge.className = 'badge badge-neutral';
+  }
+}
+
+async function loadTiDbStatus() {
+  try {
+    const res = await fetch('/api/db/status');
+    const { db } = await res.json();
+    if (!db) return;
+    if (db.host) el('tidbHost').value = db.host;
+    if (db.port) el('tidbPort').value = db.port;
+    if (db.user) el('tidbUser').value = db.user;
+    if (db.database) el('tidbDatabase').value = db.database;
+    el('tidbSsl').checked = Boolean(db.ssl);
+    updateTiDbBadge(db.connected, db.host);
+    if (db.connected) {
+      await refreshAllTiDbData();
+    }
+  } catch (_) {}
+}
+
+async function connectTiDb() {
+  setFeedback('tidbFeedback', 'Menghubungkan ke TiDB & menyiapkan tabel...');
+  try {
+    const res = await fetch('/api/db/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        host: el('tidbHost').value.trim(),
+        port: Number(el('tidbPort').value) || 4000,
+        user: el('tidbUser').value.trim(),
+        password: el('tidbPassword').value,
+        database: el('tidbDatabase').value.trim() || 'email_aja',
+        ssl: el('tidbSsl').checked,
+        saveEnv: el('tidbSaveEnv').checked
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Gagal terhubung ke TiDB');
+    updateTiDbBadge(true, data.db?.host);
+    setFeedback('tidbFeedback', data.message, false);
+    await refreshAllTiDbData();
+  } catch (err) {
+    updateTiDbBadge(false);
+    setFeedback('tidbFeedback', err.message, true);
+  }
+}
+
+async function refreshAllTiDbData() {
+  await Promise.all([
+    refreshSmtpProfiles(),
+    refreshTemplates(),
+    refreshTiDbHistory()
+  ]);
+}
+
+async function refreshSmtpProfiles() {
+  if (!state.dbConnected) return;
+  const res = await fetch('/api/db/smtp-profiles');
+  const data = await res.json();
+  state.smtpProfiles = data.profiles || [];
+  el('savedSmtpSelect').innerHTML = state.smtpProfiles.length
+    ? state.smtpProfiles.map((p) => `<option value="${p.id}">${escapeHtml(p.name)} (${escapeHtml(p.smtp_user)})</option>`).join('')
+    : '<option value="">-- Belum ada profil tersimpan --</option>';
+}
+
+async function saveSmtpProfileToDb() {
+  if (!state.dbConnected) return setFeedback('smtpFeedback', 'Hubungkan TiDB dulu.', true);
+  const name = prompt('Nama profil SMTP (misal: Gmail Utama / Brevo):');
+  if (!name) return;
+  const cfg = getSmtpConfig();
+  const res = await fetch('/api/db/smtp-profiles', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name,
+      preset_id: el('presetSelect').value,
+      host: cfg.host,
+      port: cfg.port,
+      secure: cfg.secure,
+      smtp_user: cfg.user,
+      smtp_pass: cfg.pass,
+      from_name: el('fromName').value.trim(),
+      from_email: el('fromEmail').value.trim(),
+      reply_to: el('replyTo').value.trim()
+    })
+  });
+  const data = await res.json();
+  if (data.ok) {
+    setFeedback('smtpFeedback', 'Profil SMTP disimpan ke TiDB.', false);
+    await refreshSmtpProfiles();
+  } else {
+    setFeedback('smtpFeedback', data.error, true);
+  }
+}
+
+function loadSelectedSmtpProfile() {
+  const id = Number(el('savedSmtpSelect').value);
+  const p = state.smtpProfiles.find((x) => x.id === id);
+  if (!p) return;
+  if (p.preset_id) el('presetSelect').value = p.preset_id;
+  el('smtpHost').value = p.host;
+  el('smtpPort').value = p.port;
+  el('smtpSecure').checked = Boolean(p.secure);
+  el('smtpUser').value = p.smtp_user;
+  el('smtpPass').value = p.smtp_pass;
+  el('fromName').value = p.from_name || '';
+  el('fromEmail').value = p.from_email || '';
+  el('replyTo').value = p.reply_to || '';
+  setFeedback('smtpFeedback', `Profil "${p.name}" dimuat.`, false);
+}
+
+async function deleteSelectedSmtpProfile() {
+  const id = Number(el('savedSmtpSelect').value);
+  if (!id) return;
+  await fetch(`/api/db/smtp-profiles/${id}`, { method: 'DELETE' });
+  await refreshSmtpProfiles();
+}
+
+async function saveRecipientsToDb() {
+  if (!state.dbConnected) return alert('Hubungkan TiDB terlebih dahulu.');
+  if (!state.recipients.length) return alert('Daftar penerima masih kosong.');
+  const res = await fetch('/api/db/recipients', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ recipients: state.recipients })
+  });
+  const data = await res.json();
+  if (data.ok) {
+    alert(`${data.saved} target penerima berhasil disimpan ke TiDB!`);
+  } else {
+    alert(data.error || 'Gagal menyimpan penerima.');
+  }
+}
+
+async function loadRecipientsFromDb() {
+  if (!state.dbConnected) return alert('Hubungkan TiDB terlebih dahulu.');
+  const res = await fetch('/api/db/recipients');
+  const data = await res.json();
+  if (data.ok) {
+    state.recipients = data.recipients || [];
+    state.columns = ['email', 'nama', 'perusahaan', 'posisi'];
+    renderRecipientsTable();
+  } else {
+    alert(data.error || 'Gagal memuat penerima dari TiDB.');
+  }
+}
+
+async function refreshTemplates() {
+  if (!state.dbConnected) return;
+  const res = await fetch('/api/db/templates');
+  const data = await res.json();
+  state.templates = data.templates || [];
+  el('savedTemplateSelect').innerHTML = state.templates.length
+    ? state.templates.map((t) => `<option value="${t.id}">${escapeHtml(t.name)}</option>`).join('')
+    : '<option value="">-- Belum ada template tersimpan --</option>';
+}
+
+async function saveTemplateToDb() {
+  if (!state.dbConnected) return alert('Hubungkan TiDB terlebih dahulu.');
+  const name = prompt('Nama template (misal: Lamaran Backend Intern):');
+  if (!name) return;
+  const res = await fetch('/api/db/templates', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name,
+      subject: el('emailSubject').value,
+      body: el('emailBody').value,
+      is_html: el('isHtml').checked
+    })
+  });
+  const data = await res.json();
+  if (data.ok) {
+    await refreshTemplates();
+  } else {
+    alert(data.error || 'Gagal menyimpan template.');
+  }
+}
+
+function loadSelectedTemplate() {
+  const id = Number(el('savedTemplateSelect').value);
+  const t = state.templates.find((x) => x.id === id);
+  if (!t) return;
+  el('emailSubject').value = t.subject;
+  el('emailBody').value = t.body;
+  el('isHtml').checked = Boolean(t.is_html);
+  updatePreview();
+}
+
+async function deleteSelectedTemplate() {
+  const id = Number(el('savedTemplateSelect').value);
+  if (!id) return;
+  await fetch(`/api/db/templates/${id}`, { method: 'DELETE' });
+  await refreshTemplates();
+}
+
+async function refreshTiDbHistory() {
+  if (!state.dbConnected) return;
+  const res = await fetch('/api/db/jobs');
+  const data = await res.json();
+  const jobs = data.jobs || [];
+  if (!jobs.length) {
+    el('historyTableBody').innerHTML = '<tr><td colspan="6" class="muted center">Belum ada riwayat pengiriman di TiDB.</td></tr>';
+    return;
+  }
+  el('historyTableBody').innerHTML = jobs
+    .map((j) => `<tr>
+      <td><code>${escapeHtml(j.id)}</code></td>
+      <td>${escapeHtml(j.subject || '-')}</td>
+      <td>${escapeHtml(j.status)}${j.dry_run ? ' (Simulasi)' : ''}</td>
+      <td>${j.sent} / ${j.total} (Gagal: ${j.failed})</td>
+      <td>${j.started_at ? new Date(j.started_at).toLocaleString('id-ID') : '-'}</td>
+      <td><button type="button" class="btn btn-ghost" onclick="viewJobLogs('${escapeHtml(j.id)}')">Lihat Log</button></td>
+    </tr>`)
+    .join('');
+}
+
+window.viewJobLogs = async function (jobId) {
+  const res = await fetch(`/api/db/jobs/${encodeURIComponent(jobId)}/logs`);
+  const data = await res.json();
+  if (!data.ok) return alert(data.error);
+  const logs = data.logs || [];
+  if (!logs.length) return alert('Log kosong untuk job ini.');
+  state.currentLogs = logs.map((l) => ({ ...l, index: l.recipient_index }));
+  el('logTableBody').innerHTML = logs
+    .map((l) => `<tr>
+      <td>${l.recipient_index}</td>
+      <td>${escapeHtml(l.email)}</td>
+      <td>${escapeHtml(l.perusahaan || '-')}</td>
+      <td class="${l.status === 'sent' ? 'status-sent' : 'status-failed'}">${l.status.toUpperCase()}</td>
+      <td>${escapeHtml(l.message)}</td>
+    </tr>`)
+    .join('');
+};
+
+el('btnConnectTiDb').addEventListener('click', connectTiDb);
+el('btnSaveSmtpProfile').addEventListener('click', saveSmtpProfileToDb);
+el('btnLoadSmtpProfile').addEventListener('click', loadSelectedSmtpProfile);
+el('btnDeleteSmtpProfile').addEventListener('click', deleteSelectedSmtpProfile);
+el('btnSaveRecipientsDb').addEventListener('click', saveRecipientsToDb);
+el('btnLoadRecipientsDb').addEventListener('click', loadRecipientsFromDb);
+el('btnSaveTemplate').addEventListener('click', saveTemplateToDb);
+el('btnLoadTemplate').addEventListener('click', loadSelectedTemplate);
+el('btnDeleteTemplate').addEventListener('click', deleteSelectedTemplate);
+el('btnRefreshHistory').addEventListener('click', refreshTiDbHistory);
+
+function exportCurrentLogsCsv() {
+  if (!state.currentLogs.length) return alert('Belum ada log pengiriman untuk di-export.');
+  const escapeCsv = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const header = ['index', 'email', 'nama', 'perusahaan', 'status', 'message', 'timestamp'].join(',');
+  const rows = state.currentLogs.map((l) =>
+    [l.index || l.recipient_index, l.email, l.nama || '', l.perusahaan || '', l.status, l.message || '', l.timestamp || l.created_at || '']
+      .map(escapeCsv)
+      .join(',')
+  );
+  const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `laporan-email-${Date.now()}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function loadFailedRecipientsFromLogs() {
+  const failed = state.currentLogs.filter((l) => l.status === 'failed' && l.email);
+  if (!failed.length) return alert('Tidak ada email berstatus FAILED di log saat ini.');
+  state.recipients = failed.map((l) => ({
+    email: l.email,
+    nama: l.nama || '',
+    perusahaan: l.perusahaan || '',
+    posisi: ''
+  }));
+  state.columns = ['email', 'nama', 'perusahaan', 'posisi'];
+  renderRecipientsTable();
+  setFeedback('sendFeedback', `${state.recipients.length} target yang gagal dimuat ulang ke daftar penerima.`, false);
+}
+
+el('btnExportLogs').addEventListener('click', exportCurrentLogsCsv);
+el('btnRetryFailed').addEventListener('click', loadFailedRecipientsFromLogs);
+
+// ==================== Company Finder ====================
+
+async function findCompaniesAuto() {
+  const mode = el('findMode').value;
+  const posisi = el('findPosisi').value.trim();
+  const lokasi = el('findLokasi').value.trim();
+  const industri = el('findIndustri').value.trim();
+  const limit = Number(el('findLimit').value) || 10;
+  const serperApiKey = el('findSerperKey').value.trim();
+
+  if (!posisi && !industri) {
+    setFeedback('finderFeedback', 'Isi minimal Posisi/Topik atau Industri terlebih dahulu.', true);
+    return;
+  }
+
+  el('btnFindCompanies').disabled = true;
+  setFeedback('finderFeedback', `Sedang mencari website perusahaan (${mode}) dan mengekstrak email kontak...`);
+  try {
+    const res = await fetch('/api/find-companies', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, posisi, lokasi, industri, limit, serperApiKey })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Gagal mencari perusahaan');
+
+    state.foundCompanies = data.results || [];
+    renderFinderResults();
+    setFeedback(
+      'finderFeedback',
+      `Selesai (${data.engine}): memindai ${data.scannedCount} website, ditemukan ${state.foundCompanies.length} perusahaan dengan email publik.`,
+      state.foundCompanies.length === 0
+    );
+  } catch (err) {
+    setFeedback('finderFeedback', err.message, true);
+  } finally {
+    el('btnFindCompanies').disabled = false;
+  }
+}
+
+function renderFinderResults() {
+  const wrap = el('finderResultsWrap');
+  el('btnAddFoundToTargets').disabled = state.foundCompanies.length === 0;
+  if (!state.foundCompanies.length) {
+    wrap.classList.add('hidden');
+    return;
+  }
+  wrap.classList.remove('hidden');
+  el('finderTableBody').innerHTML = state.foundCompanies
+    .map((c, idx) => `<tr>
+      <td><input type="checkbox" class="finder-check" data-idx="${idx}" checked /></td>
+      <td>${escapeHtml(c.perusahaan)}</td>
+      <td><code>${escapeHtml(c.email)}</code></td>
+      <td>${escapeHtml(c.posisi)}</td>
+      <td><a href="${escapeHtml(c.sourceUrl)}" target="_blank" rel="noopener" style="color:#93c5fd;">${escapeHtml(c.website)}</a></td>
+    </tr>`)
+    .join('');
+}
+
+function addFoundCompaniesToTargets() {
+  const checks = Array.from(document.querySelectorAll('.finder-check:checked'));
+  if (!checks.length) return alert('Pilih minimal 1 perusahaan.');
+
+  const existingEmails = new Set(state.recipients.map((r) => String(r.email || '').toLowerCase()));
+  let added = 0;
+  for (const chk of checks) {
+    const item = state.foundCompanies[Number(chk.dataset.idx)];
+    if (!item || existingEmails.has(item.email.toLowerCase())) continue;
+    existingEmails.add(item.email.toLowerCase());
+    state.recipients.push({
+      email: item.email,
+      nama: item.nama || 'Tim Rekrutmen / HRD',
+      perusahaan: item.perusahaan,
+      posisi: item.posisi
+    });
+    added += 1;
+  }
+  state.columns = ['email', 'nama', 'perusahaan', 'posisi'];
+  renderRecipientsTable();
+  setFeedback('finderFeedback', `${added} perusahaan baru ditambahkan ke Daftar Target di bawah.`, false);
+}
+
+el('btnFindCompanies').addEventListener('click', findCompaniesAuto);
+el('btnAddFoundToTargets').addEventListener('click', addFoundCompaniesToTargets);
+el('finderSelectAll').addEventListener('change', (e) => {
+  document.querySelectorAll('.finder-check').forEach((c) => {
+    c.checked = e.target.checked;
+  });
+});
+
+const BUILTIN_TEMPLATES = {
+  magang: {
+    subject: 'Lamaran Magang {{posisi}} - {{perusahaan}}',
+    body: `Halo {{nama}},\n\nPerkenalkan saya [Nama Kamu], mahasiswa/fresh graduate yang sangat tertarik untuk melamar posisi magang {{posisi}} di {{perusahaan}}.\n\nBersama email ini saya lampirkan CV (PDF) dan portofolio untuk bahan pertimbangan Bapak/Ibu. Besar harapan saya dapat berdiskusi lebih lanjut mengenai kesempatan berkontribusi di {{perusahaan}}.\n\nTerima kasih atas waktu dan perhatiannya.\n\nHormat saya,\n[Nama Kamu]\n[No. HP / LinkedIn]`
+  },
+  sponsorship: {
+    subject: 'Penawaran Kerja Sama Sponsorship {{posisi}} - {{perusahaan}}',
+    body: `Halo {{nama}},\n\nPerkenalkan saya [Nama Kamu] dari [Nama Organisasi / Panitia]. Kami sedang menyelenggarakan acara {{posisi}} yang akan dihadiri oleh [jumlah & profil peserta].\n\nMelihat keselarasan visi {{perusahaan}} dengan audiens acara kami, kami bermaksud menawarkan kesempatan kerja sama sponsorship agar brand {{perusahaan}} dapat tampil dan berinteraksi langsung dengan peserta.\n\nBersama email ini kami lampirkan Proposal Sponsorship (PDF) untuk bahan pertimbangan. Apabila Bapak/Ibu berkenan, kami sangat terbuka untuk menjadwalkan diskusi singkat minggu ini.\n\nTerima kasih atas perhatiannya.\n\nSalam hangat,\n[Nama Kamu]\n[Jabatan / No. WhatsApp]`
+  },
+  kemitraan: {
+    subject: 'Penawaran Kemitraan Strategis - {{perusahaan}}',
+    body: `Halo {{nama}},\n\nPerkenalkan saya [Nama Kamu] dari [Nama Brand / Perusahaan Kamu]. Kami melihat perkembangan {{perusahaan}} yang sangat relevan dengan layanan/komunitas yang kami bangun.\n\nKami ingin mengajak {{perusahaan}} untuk menjajaki peluang kemitraan strategis ({{posisi}}) yang saling menguntungkan kedua belah pihak.\n\nTerlampir Company Profile / Deck singkat (PDF) sebagai gambaran awal. Jika tertarik, silakan balas email ini agar kami dapat mengatur waktu diskusi singkat.\n\nTerima kasih.\n\nHormat saya,\n[Nama Kamu]\n[Kontak / Website]`
+  }
+};
+
+el('builtinTemplateSelect').addEventListener('change', (e) => {
+  const tpl = BUILTIN_TEMPLATES[e.target.value];
+  if (!tpl) return;
+  el('emailSubject').value = tpl.subject;
+  el('emailBody').value = tpl.body;
+  updatePreview();
+});
+
+// ==================== Universal AI Research & Auto-Draft ====================
+
+async function runUniversalAiResearch() {
+  const prompt = el('aiPromptInput').value.trim();
+  if (!prompt) {
+    setFeedback('aiFeedback', 'Tulis dulu tujuan & kriteria target kamu di kotak di atas.', true);
+    return;
+  }
+
+  el('btnRunUniversalAi').disabled = true;
+  setFeedback('aiFeedback', 'Sedang meriset target di web, mengekstrak email, dan menyusun draf email...');
+
+  try {
+    const res = await fetch('/api/ai/research-and-draft', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt,
+        limit: Number(el('aiLimit').value) || 10,
+        geminiApiKey: el('aiGeminiKey').value.trim(),
+        serperApiKey: el('aiSerperKey').value.trim()
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Gagal menjalankan riset otomatis');
+
+    // Fill email composer with generated draft
+    if (data.draft?.subject) el('emailSubject').value = data.draft.subject;
+    if (data.draft?.body) el('emailBody').value = data.draft.body;
+
+    // Load found targets into recipients list
+    const results = data.results || [];
+    if (results.length) {
+      state.recipients = results.map((r) => ({
+        email: r.email,
+        nama: r.nama || 'Tim Terkait',
+        perusahaan: r.perusahaan || '',
+        posisi: r.posisi || '',
+        catatan: r.catatan || ''
+      }));
+      state.columns = ['email', 'nama', 'perusahaan', 'posisi', 'catatan'];
+      renderRecipientsTable();
+    } else {
+      updatePreview();
+    }
+
+    const aiLabel = data.usedAi ? 'AI Gemini + Web Crawler' : 'Universal Crawler';
+    setFeedback(
+      'aiFeedback',
+      `Selesai (${aiLabel} via ${data.engine}): memindai ${data.scannedCount} website, ${results.length} target siap dikirim & draf email otomatis terisi!`,
+      results.length === 0
+    );
+  } catch (err) {
+    setFeedback('aiFeedback', err.message, true);
+  } finally {
+    el('btnRunUniversalAi').disabled = false;
+  }
+}
+
+el('btnRunUniversalAi').addEventListener('click', runUniversalAiResearch);
+
+// ==================== Multi-Sender Pool ====================
+
+function renderSenderPool() {
+  const wrap = el('senderPoolWrap');
+  el('senderPoolCount').textContent = state.senderPool.length;
+  if (!state.senderPool.length) {
+    wrap.classList.add('hidden');
+    return;
+  }
+  wrap.classList.remove('hidden');
+  el('senderPoolBody').innerHTML = state.senderPool
+    .map((acc, idx) => `<tr>
+      <td>${escapeHtml(acc.fromEmail || acc.user)} ${acc.fromName ? `(${escapeHtml(acc.fromName)})` : ''}</td>
+      <td>${escapeHtml(acc.host)}:${acc.port}</td>
+      <td><button type="button" class="btn btn-ghost" onclick="removeSenderFromPool(${idx})">Hapus</button></td>
+    </tr>`)
+    .join('');
+}
+
+window.removeSenderFromPool = function (idx) {
+  state.senderPool.splice(idx, 1);
+  renderSenderPool();
+};
+
+function addCurrentSmtpToPool() {
+  const cfg = getSmtpConfig();
+  if (!cfg.host || !cfg.user || !cfg.pass) {
+    return setFeedback('smtpFeedback', 'Isi Host, SMTP User, dan Password sebelum menambahkan ke Pool.', true);
+  }
+  const exists = state.senderPool.some((s) => s.user.toLowerCase() === cfg.user.toLowerCase() && s.host === cfg.host);
+  if (exists) {
+    return setFeedback('smtpFeedback', `Akun ${cfg.user} sudah ada di Pool Rotasi.`, true);
+  }
+  state.senderPool.push({
+    ...cfg,
+    fromName: el('fromName').value.trim(),
+    fromEmail: el('fromEmail').value.trim(),
+    replyTo: el('replyTo').value.trim()
+  });
+  renderSenderPool();
+  setFeedback('smtpFeedback', `Akun ${cfg.user} ditambahkan! Total di Pool Rotasi: ${state.senderPool.length} akun.`, false);
+}
+
+function loadAllTiDbProfilesToPool() {
+  if (!state.smtpProfiles.length) {
+    return setFeedback('smtpFeedback', 'Belum ada profil SMTP tersimpan di TiDB.', true);
+  }
+  let added = 0;
+  for (const p of state.smtpProfiles) {
+    const exists = state.senderPool.some((s) => s.user.toLowerCase() === p.smtp_user.toLowerCase() && s.host === p.host);
+    if (exists) continue;
+    state.senderPool.push({
+      host: p.host,
+      port: p.port,
+      secure: Boolean(p.secure),
+      user: p.smtp_user,
+      pass: p.smtp_pass,
+      fromName: p.from_name || '',
+      fromEmail: p.from_email || '',
+      replyTo: p.reply_to || ''
+    });
+    added += 1;
+  }
+  renderSenderPool();
+  setFeedback('smtpFeedback', `${added} akun dari TiDB ditambahkan ke Pool Rotasi (Total: ${state.senderPool.length} akun).`, false);
+}
+
+el('btnAddToSenderPool').addEventListener('click', addCurrentSmtpToPool);
+el('btnLoadAllSmtpToPool').addEventListener('click', loadAllTiDbProfilesToPool);
+
+loadPresets();
+loadTiDbStatus();
+updatePreview();
+
+// ==================== Mobile Drawer & PWA Install ====================
+
+const hamburgerBtn = el('btnHamburger');
+const mobileDrawer = el('mobileDrawer');
+if (hamburgerBtn && mobileDrawer) {
+  hamburgerBtn.addEventListener('click', () => {
+    mobileDrawer.classList.toggle('open');
+  });
+  mobileDrawer.querySelectorAll('a').forEach((link) => {
+    link.addEventListener('click', () => mobileDrawer.classList.remove('open'));
+  });
+}
+
+let deferredInstallPrompt = null;
+const btnInstallPwa = el('btnInstallPwa');
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  if (btnInstallPwa) btnInstallPwa.classList.remove('hidden');
+});
+
+if (btnInstallPwa) {
+  btnInstallPwa.addEventListener('click', async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    await deferredInstallPrompt.userChoice;
+    deferredInstallPrompt = null;
+    btnInstallPwa.classList.add('hidden');
+  });
+}
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
