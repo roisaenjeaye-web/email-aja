@@ -41,15 +41,14 @@ html {
 body {
   margin: 0;
   font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
-  background: radial-gradient(circle at 15% 0%, rgba(74, 158, 232, 0.12), transparent 42%),
-    radial-gradient(circle at 85% 10%, rgba(61, 204, 142, 0.06), transparent 38%),
-    var(--bg);
+  background-color: var(--bg);
+  background-image: linear-gradient(180deg, rgba(74, 158, 232, 0.06) 0%, transparent 320px);
+  background-repeat: no-repeat;
   color: var(--text);
   font-size: 15px;
   line-height: 1.55;
   overflow-x: hidden;
   padding-left: var(--sidebar-w);
-  transition: padding-left 0.25s var(--silk);
 }
 
 /* ==================== LEFT SIDEBAR TOOLBAR ==================== */
@@ -62,11 +61,9 @@ body {
   z-index: 100;
   display: flex;
   flex-direction: column;
-  background: rgba(15, 19, 25, 0.96);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  background: #0D1117;
   border-right: 1px solid var(--border);
-  transition: width 0.25s var(--silk), transform 0.25s var(--silk);
+  contain: layout style;
 }
 
 .sb-head {
@@ -330,10 +327,9 @@ body {
   justify-content: space-between;
   gap: 12px;
   padding: 0 20px;
-  background: rgba(15, 19, 25, 0.92);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  background: #0F1319;
   border-bottom: 1px solid var(--border);
+  contain: layout style;
 }
 
 .topbar-left {
@@ -399,19 +395,7 @@ body {
   grid-template-columns: 1fr;
   gap: 20px;
   align-content: start;
-  animation: pageIn 0.22s var(--silk);
-}
-
-@keyframes pageIn {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-
-  to {
-    opacity: 1;
-    transform: none;
-  }
+  contain: layout style;
 }
 
 /* HOME */
@@ -541,12 +525,13 @@ body.logged-out .topbar {
 }
 
 .card {
-  background: linear-gradient(180deg, rgba(26, 33, 48, 0.92), rgba(20, 25, 32, 0.96));
+  background: #141A24;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 20px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
   scroll-margin-top: calc(var(--nav-h) + 16px);
+  contain: layout style;
 }
 
 .card-ai {
@@ -654,7 +639,14 @@ textarea:focus {
 .row-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: 16px;
+  align-items: start;
+}
+
+.form-group.align-end {
+  display: flex;
+  align-items: flex-end;
+  min-height: 66px;
 }
 
 .inline-actions {
@@ -838,21 +830,38 @@ th {
 
 .controls-bar {
   display: grid;
-  grid-template-columns: repeat(4, 150px) 1fr;
+  grid-template-columns: repeat(4, minmax(120px, 155px)) 1fr;
   gap: 12px;
   align-items: end;
 }
 
 .tidb-grid {
   display: grid;
-  grid-template-columns: 2fr 100px 1.4fr 1.4fr 1.2fr;
+  grid-template-columns: 1.8fr 96px 1.3fr 1.3fr 1.1fr;
   gap: 12px;
+  align-items: end;
 }
 
 .ai-grid {
   display: grid;
-  grid-template-columns: 185px 1.4fr 1.2fr 105px auto;
+  grid-template-columns: 190px 1.3fr 1.1fr 100px 180px;
   gap: 12px;
+  align-items: end;
+}
+
+.controls-bar .form-group,
+.tidb-grid .form-group,
+.ai-grid .form-group {
+  margin-bottom: 0;
+  min-width: 0;
+}
+
+.controls-bar .form-group label,
+.tidb-grid .form-group label,
+.ai-grid .form-group label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .send-actions {
@@ -910,7 +919,21 @@ th {
   text-align: center;
 }
 
-/* RESPONSIVE BREAKPOINTS (Tablet & HP) */
+/* RESPONSIVE BREAKPOINTS (Medium Desktop, Tablet & HP) */
+@media (max-width: 1220px) {
+  .controls-bar,
+  .tidb-grid,
+  .ai-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .controls-bar > :last-child,
+  .tidb-grid > :last-child,
+  .ai-grid > :last-child {
+    grid-column: 1 / -1;
+  }
+}
+
 @media (max-width: 900px) {
   body {
     padding-left: 0;
@@ -919,11 +942,12 @@ th {
   .sidebar {
     width: min(280px, 84vw);
     transform: translateX(-100%);
+    transition: transform 0.2s ease-out;
   }
 
   .sidebar.open {
     transform: translateX(0);
-    box-shadow: 0 0 40px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 0 32px rgba(0, 0, 0, 0.55);
   }
 
   .sb-toggle {
@@ -938,7 +962,7 @@ th {
     background: rgba(0, 0, 0, 0.55);
     opacity: 0;
     pointer-events: none;
-    transition: opacity 0.2s var(--silk);
+    transition: opacity 0.16s ease-out;
   }
 
   .sb-overlay.open {
@@ -956,6 +980,11 @@ th {
   .tidb-grid,
   .ai-grid {
     grid-template-columns: 1fr;
+  }
+
+  .form-group.align-end {
+    min-height: 0;
+    align-items: center;
   }
 }
 

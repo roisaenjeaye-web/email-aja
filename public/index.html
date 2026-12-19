@@ -317,21 +317,20 @@
                 </select>
               </div>
               <div class="form-group">
-                <label for="aiApiKey">AI Token / API Key (DeepSeek sk-... atau Gemini)</label>
+                <label for="aiApiKey">AI Token / API Key</label>
                 <input type="password" id="aiApiKey"
-                  placeholder="Tempel token DeepSeek (sk-...) atau kosongkan jika sudah di Env" />
+                  placeholder="Token DeepSeek (sk-...) / Gemini" />
               </div>
               <div class="form-group">
-                <label for="aiSerperKey">Serper API Key (Opsional — Google Search)</label>
-                <input type="password" id="aiSerperKey" placeholder="Kosongkan = DuckDuckGo Gratis" />
+                <label for="aiSerperKey">Serper Key (Opsional)</label>
+                <input type="password" id="aiSerperKey" placeholder="Kosongkan = Mode Gratis" />
               </div>
               <div class="form-group">
                 <label for="aiLimit">Maks Target</label>
                 <input type="number" id="aiLimit" min="1" max="30" value="10" />
               </div>
-              <div class="form-group" style="display: flex; align-items: end;">
-                <button type="button" id="btnRunUniversalAi" class="btn btn-primary" style="width: 100%;">Riset &amp;
-                  Siapkan Email</button>
+              <div class="form-group">
+                <button type="button" id="btnRunUniversalAi" class="btn btn-primary" style="width: 100%;">Riset &amp; Siapkan</button>
               </div>
             </div>
             <div id="aiFeedback" class="feedback"></div>
@@ -371,15 +370,14 @@
               </div>
             </div>
 
-            <div class="send-actions" style="margin-top: 0;">
-              <div class="form-group" style="min-width: 260px; flex:1; margin-bottom: 0;">
+            <div class="send-actions" style="margin-top: 14px;">
+              <div class="form-group" style="min-width: 240px; flex:1; margin-bottom: 0;">
                 <input type="password" id="findSerperKey"
                   placeholder="Serper API Key (opsional — kosongkan = Mode Gratis)" />
               </div>
               <div class="inline-actions">
                 <button type="button" id="btnFindCompanies" class="btn btn-primary">Cari Perusahaan &amp; Email</button>
-                <button type="button" id="btnAddFoundToTargets" class="btn btn-secondary" disabled>Masukkan Terpilih ke
-                  Daftar Target</button>
+                <button type="button" id="btnAddFoundToTargets" class="btn btn-secondary" disabled>Masukkan ke Target</button>
               </div>
             </div>
             <div id="finderFeedback" class="feedback"></div>
@@ -620,8 +618,8 @@ Hormat saya,
                     <label for="replyTo">Reply-To (opsional)</label>
                     <input type="email" id="replyTo" placeholder="email-balasan@gmail.com" />
                   </div>
-                  <div class="form-group">
-                    <label class="checkbox-label" style="margin-top: 26px;">
+                  <div class="form-group align-end">
+                    <label class="checkbox-label">
                       <input type="checkbox" id="isHtml" />
                       Kirim sebagai HTML murni
                     </label>

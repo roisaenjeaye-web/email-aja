@@ -134,6 +134,14 @@ function navigateTo(page, { silent = false, keepScroll = false } = {}) {
   if (!silent && window.location.hash !== nextHash) {
     window.location.hash = nextHash;
   }
+
+  // Lazy-load heavy tables only when user actually visits those pages
+  if (target === 'history' && state.dbConnected && (!state.historyLoaded || state.user)) {
+    state.historyLoaded = true;
+    refreshTiDbHistory();
+  } else if (target === 'admin' && state.user?.role === 'admin') {
+    loadAdminOverview();
+  }
 }
 
 function setSidebarCollapsed(collapsed) {
@@ -200,6 +208,12 @@ function getSmtpConfig() {
     user: el('smtpUser').value.trim(),
     pass: passVal
   };
+}
+
+let previewTimer = null;
+function schedulePreview() {
+  if (previewTimer) clearTimeout(previewTimer);
+  previewTimer = setTimeout(updatePreview, 70);
 }
 
 function updatePreview() {
@@ -487,7 +501,8 @@ function clearPendingJob() {
 }
 
 function renderLogRows(logs) {
-  el('logTableBody').innerHTML = [...logs]
+  el('logTableBody').innerHTML = logs
+    .slice(-60)
     .reverse()
     .map((l) => `<tr><td>${l.index}</td><td>${escapeHtml(l.email)}</td><td>${escapeHtml(l.perusahaan || '-')}</td><td class="${l.status === 'sent' ? 'status-sent' : 'status-failed'}">${String(l.status || '').toUpperCase()}</td><td>${escapeHtml(l.message || '')}</td></tr>`)
     .join('');
@@ -739,18 +754,7 @@ async function pollJobStatus() {
 
     if (job.logs && job.logs.length) {
       state.currentLogs = job.logs;
-      el('logTableBody').innerHTML = [...job.logs]
-        .reverse()
-        .map(
-          (l) => `<tr>
-            <td>${l.index}</td>
-            <td>${escapeHtml(l.email)}</td>
-            <td>${escapeHtml(l.perusahaan || '-')}</td>
-            <td class="${l.status === 'sent' ? 'status-sent' : 'status-failed'}">${l.status.toUpperCase()}</td>
-            <td>${escapeHtml(l.message)}</td>
-          </tr>`
-        )
-        .join('');
+      renderLogRows(job.logs);
     }
   } catch (_) {
     // Ignore transient polling errors
@@ -803,8 +807,8 @@ el('btnClearRecipients').addEventListener('click', () => {
 el('csvFile').addEventListener('change', handleCsvUpload);
 el('btnDownloadSampleCsv').addEventListener('click', downloadSampleCsv);
 el('attachments').addEventListener('change', renderAttachmentsList);
-el('emailSubject').addEventListener('input', updatePreview);
-el('emailBody').addEventListener('input', updatePreview);
+el('emailSubject').addEventListener('input', schedulePreview);
+el('emailBody').addEventListener('input', schedulePreview);
 el('delaySeconds').addEventListener('input', updateEstimate);
 el('jitterSeconds').addEventListener('input', updateEstimate);
 el('btnSendTest').addEventListener('click', sendTestEmail);
@@ -818,10 +822,12 @@ function updateTiDbBadge(connected, host = '') {
   if (el('homeStatDb')) el('homeStatDb').textContent = connected ? 'Online' : 'Off';
   const badge = el('tidbStatusBadge');
   if (connected) {
-    badge.textContent = `TiDB: Terhubung (${host || 'OK'})`;
+    badge.textContent = 'TiDB: Terhubung';
+    badge.title = host ? `Terhubung ke ${host}` : 'Terhubung ke TiDB';
     badge.className = 'badge badge-success';
   } else {
     badge.textContent = 'TiDB: Belum Terhubung';
+    badge.title = '';
     badge.className = 'badge badge-neutral';
   }
 }
@@ -874,7 +880,7 @@ async function refreshAllTiDbData() {
   await Promise.all([
     refreshSmtpProfiles(),
     refreshTemplates(),
-    refreshTiDbHistory()
+    state.page === 'history' ? refreshTiDbHistory() : Promise.resolve()
   ]);
 }
 
@@ -1447,7 +1453,7 @@ function renderAuthUI() {
       el('googleLinkedBadge').textContent = `Google Tertaut: ${state.user.google_email}`;
     }
 
-    if (isAdmin) {
+    if (isAdmin && state.page === 'admin') {
       loadAdminOverview();
     }
   } else {
