@@ -39,9 +39,9 @@ class TiDBStore {
           connectTimeout: 15000
         });
 
-        // Fast check: verify DB & users table exist; fall back to full bootstrap/migration if missing
+        // Fast check: verify DB & activity_logs table exist; fall back to full bootstrap/migration if missing
         try {
-          await pool.query('SELECT 1 FROM users LIMIT 1');
+          await pool.query('SELECT 1 FROM activity_logs LIMIT 1');
           this.pool = pool;
           this.config = { host, port, user, database, ssl: useSsl };
           this.lastError = null;
@@ -141,6 +141,8 @@ class TiDBStore {
         id BIGINT AUTO_INCREMENT PRIMARY KEY,
         email VARCHAR(255) NOT NULL,
         name VARCHAR(255) DEFAULT '',
+        role VARCHAR(32) NOT NULL DEFAULT 'user',
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
         password_hash VARCHAR(255) DEFAULT NULL,
         google_id VARCHAR(128) DEFAULT NULL,
         google_email VARCHAR(255) DEFAULT '',
@@ -148,6 +150,27 @@ class TiDBStore {
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         UNIQUE KEY uq_user_email (email),
         UNIQUE KEY uq_user_google_id (google_id)
+      )
+    `);
+
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS app_settings (
+        setting_key VARCHAR(64) PRIMARY KEY,
+        setting_value VARCHAR(500) NOT NULL,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      )
+    `);
+
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS activity_logs (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        user_id BIGINT NOT NULL DEFAULT 0,
+        user_email VARCHAR(255) DEFAULT '',
+        action VARCHAR(80) NOT NULL,
+        details TEXT,
+        ip_address VARCHAR(100) DEFAULT '',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_activity_created (created_at)
       )
     `);
 
@@ -227,11 +250,28 @@ class TiDBStore {
     `);
 
     // Safe additive migrations for existing deployments
+    await this.pool.query("ALTER TABLE users ADD COLUMN role VARCHAR(32) NOT NULL DEFAULT 'user'").catch(() => {});
+    await this.pool.query('ALTER TABLE users ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1').catch(() => {});
     for (const tbl of ['recipients', 'templates', 'smtp_profiles', 'jobs']) {
       await this.pool.query(`ALTER TABLE ${tbl} ADD COLUMN user_id BIGINT NOT NULL DEFAULT 0`).catch(() => {});
     }
     await this.pool.query('ALTER TABLE recipients DROP INDEX uq_recipient_email').catch(() => {});
     await this.pool.query('ALTER TABLE recipients ADD UNIQUE KEY uq_user_recipient_email (user_id, email)').catch(() => {});
+
+    // Default registration_enabled setting if not yet stored
+    await this.pool.query(
+      `INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('registration_enabled', '1')`
+    );
+
+    // Ensure ADMIN_EMAIL or earliest user has admin role if no admin exists yet
+    const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+    if (adminEmail) {
+      await this.pool.query("UPDATE users SET role = 'admin' WHERE LOWER(email) = ?", [adminEmail]).catch(() => {});
+    }
+    const [admins] = await this.pool.query("SELECT id FROM users WHERE role = 'admin' LIMIT 1");
+    if (!admins.length) {
+      await this.pool.query("UPDATE users SET role = 'admin' ORDER BY id ASC LIMIT 1").catch(() => {});
+    }
   }
 
   _requirePool() {
@@ -245,7 +285,7 @@ class TiDBStore {
   async findUserByEmail(email) {
     const pool = this._requirePool();
     const [rows] = await pool.query(
-      'SELECT id, email, name, password_hash, google_id, google_email, avatar_url, created_at FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1',
+      'SELECT id, email, name, role, is_active, password_hash, google_id, google_email, avatar_url, created_at FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1',
       [String(email || '').trim()]
     );
     return rows[0] || null;
@@ -254,7 +294,7 @@ class TiDBStore {
   async findUserByGoogleId(googleId) {
     const pool = this._requirePool();
     const [rows] = await pool.query(
-      'SELECT id, email, name, password_hash, google_id, google_email, avatar_url, created_at FROM users WHERE google_id = ? LIMIT 1',
+      'SELECT id, email, name, role, is_active, password_hash, google_id, google_email, avatar_url, created_at FROM users WHERE google_id = ? LIMIT 1',
       [String(googleId || '').trim()]
     );
     return rows[0] || null;
@@ -263,7 +303,7 @@ class TiDBStore {
   async findUserById(id) {
     const pool = this._requirePool();
     const [rows] = await pool.query(
-      'SELECT id, email, name, google_id, google_email, avatar_url, created_at FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, email, name, role, is_active, google_id, google_email, avatar_url, created_at FROM users WHERE id = ? LIMIT 1',
       [id]
     );
     return rows[0] || null;
@@ -271,10 +311,16 @@ class TiDBStore {
 
   async createUser({ email, name = '', passwordHash = null, googleId = null, googleEmail = '', avatarUrl = '' }) {
     const pool = this._requirePool();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+    const [countRows] = await pool.query('SELECT COUNT(*) AS cnt FROM users');
+    const isFirstUser = Number(countRows[0]?.cnt || 0) === 0;
+    const role = isFirstUser || (adminEmail && cleanEmail === adminEmail) ? 'admin' : 'user';
+
     const [result] = await pool.query(
-      `INSERT INTO users (email, name, password_hash, google_id, google_email, avatar_url)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [String(email || '').trim().toLowerCase(), name, passwordHash, googleId, googleEmail, avatarUrl]
+      `INSERT INTO users (email, name, role, is_active, password_hash, google_id, google_email, avatar_url)
+       VALUES (?, ?, ?, 1, ?, ?, ?, ?)`,
+      [cleanEmail, name, role, passwordHash, googleId, googleEmail, avatarUrl]
     );
     return await this.findUserById(result.insertId);
   }
@@ -477,6 +523,94 @@ class TiDBStore {
       [userId]
     );
     return new Set(rows.map((r) => r.email));
+  }
+
+  // --- App Settings, Audit Logs & Admin Monitoring ---
+  async getSetting(key, defaultValue = '') {
+    if (!this.pool) return defaultValue;
+    const [rows] = await this.pool.query('SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1', [key]);
+    return rows[0] ? rows[0].setting_value : defaultValue;
+  }
+
+  async setSetting(key, value) {
+    const pool = this._requirePool();
+    await pool.query(
+      `INSERT INTO app_settings (setting_key, setting_value)
+       VALUES (?, ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+      [key, String(value)]
+    );
+  }
+
+  async isRegistrationEnabled() {
+    if (!this.pool) return true;
+    const val = await this.getSetting('registration_enabled', '1');
+    return val !== '0' && val !== 'false';
+  }
+
+  async logActivity({ userId = 0, userEmail = '', action = '', details = '', ip = '' }) {
+    if (!this.pool) return;
+    await this.pool.query(
+      `INSERT INTO activity_logs (user_id, user_email, action, details, ip_address)
+       VALUES (?, ?, ?, ?, ?)`,
+      [userId || 0, String(userEmail || '').slice(0, 255), String(action || '').slice(0, 80), String(details || '').slice(0, 2000), String(ip || '').slice(0, 100)]
+    );
+  }
+
+  async listAllUsers() {
+    const pool = this._requirePool();
+    const [rows] = await pool.query(`
+      SELECT u.id, u.email, u.name, u.role, u.is_active, u.google_email, u.created_at,
+             COUNT(DISTINCT j.id) AS total_jobs,
+             COALESCE(SUM(j.sent), 0) AS total_sent
+      FROM users u
+      LEFT JOIN jobs j ON j.user_id = u.id
+      GROUP BY u.id, u.email, u.name, u.role, u.is_active, u.google_email, u.created_at
+      ORDER BY u.id ASC
+    `);
+    return rows;
+  }
+
+  async updateUserAdmin(userId, { role, is_active }) {
+    const pool = this._requirePool();
+    if (role !== undefined) {
+      await pool.query('UPDATE users SET role = ? WHERE id = ?', [role === 'admin' ? 'admin' : 'user', userId]);
+    }
+    if (is_active !== undefined) {
+      await pool.query('UPDATE users SET is_active = ? WHERE id = ?', [is_active ? 1 : 0, userId]);
+    }
+    return await this.findUserById(userId);
+  }
+
+  async listAllActivity(limit = 150) {
+    const pool = this._requirePool();
+    const [rows] = await pool.query(
+      'SELECT id, user_id, user_email, action, details, ip_address, created_at FROM activity_logs ORDER BY id DESC LIMIT ?',
+      [Number(limit) || 150]
+    );
+    return rows;
+  }
+
+  async listAllJobs(limit = 100) {
+    const pool = this._requirePool();
+    const [rows] = await pool.query(`
+      SELECT j.id, j.user_id, COALESCE(u.email, '-') AS user_email, COALESCE(u.name, '') AS user_name,
+             j.status, j.dry_run, j.subject, j.total, j.sent, j.failed, j.started_at, j.finished_at
+      FROM jobs j
+      LEFT JOIN users u ON u.id = j.user_id
+      ORDER BY j.started_at DESC
+      LIMIT ?
+    `, [Number(limit) || 100]);
+    return rows;
+  }
+
+  async getAdminJobLogs(jobId) {
+    const pool = this._requirePool();
+    const [rows] = await pool.query(
+      'SELECT id, job_id, recipient_index, email, nama, perusahaan, status, message, created_at FROM job_logs WHERE job_id = ? ORDER BY id ASC',
+      [jobId]
+    );
+    return rows;
   }
 }
 

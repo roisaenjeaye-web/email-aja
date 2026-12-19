@@ -37,6 +37,7 @@
       <a href="#sec-composer">Tulis Email</a>
       <a href="#sec-send">Kirim</a>
       <a href="#sec-history">Riwayat</a>
+      <a href="#sec-admin" id="navAdminLink" class="hidden" style="color:#7EC8F0;">Admin</a>
     </div>
 
     <div class="nav-right">
@@ -114,6 +115,7 @@
             <div style="font-weight:700;" id="accountDisplayName">User</div>
             <div class="muted" style="font-size:0.82rem;" id="accountDisplayEmail">-</div>
           </div>
+          <span id="adminRoleBadge" class="badge badge-running hidden">ADMIN</span>
           <span id="googleLinkedBadge" class="badge hidden">Google Tertaut</span>
         </div>
         <div class="inline-actions">
@@ -574,6 +576,76 @@ Hormat saya,
               <tr>
                 <td colspan="6" class="muted center">Hubungkan TiDB untuk melihat riwayat pengiriman.</td>
               </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <!-- STEP 6: ADMIN PANEL (ONLY FOR ADMIN) -->
+      <section class="card card-full card-ai hidden" id="sec-admin">
+        <div class="card-header">
+          <h2>6. Panel Admin — Monitoring Aktivitas &amp; Kontrol Pendaftaran</h2>
+          <div class="inline-actions">
+            <span id="adminRegStatusBadge" class="badge">Pendaftaran: Terbuka</span>
+            <button type="button" id="btnToggleRegistration" class="btn btn-secondary">Tutup Pendaftaran</button>
+            <button type="button" id="btnRefreshAdmin" class="btn btn-primary">Refresh Admin</button>
+          </div>
+        </div>
+
+        <div id="adminFeedback" class="feedback"></div>
+
+        <h3 style="margin: 12px 0 8px; font-size: 0.96rem;">Daftar Semua Pengguna</h3>
+        <div class="log-box">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Email &amp; Nama</th>
+                <th>Role</th>
+                <th>Google Tertaut</th>
+                <th>Total Terkirim</th>
+                <th>Status</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="adminUsersBody">
+              <tr><td colspan="7" class="muted center">Memuat data user...</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 style="margin: 18px 0 8px; font-size: 0.96rem;">Aktivitas Semua Pengguna (Audit Log)</h3>
+        <div class="log-box">
+          <table>
+            <thead>
+              <tr>
+                <th>Waktu</th>
+                <th>User</th>
+                <th>Aksi</th>
+                <th>Detail Aktivitas</th>
+                <th>IP</th>
+              </tr>
+            </thead>
+            <tbody id="adminActivityBody">
+              <tr><td colspan="5" class="muted center">Belum ada aktivitas tercatat.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 style="margin: 18px 0 8px; font-size: 0.96rem;">Semua Campaign Pengiriman (Lintas User)</h3>
+        <div class="log-box">
+          <table>
+            <thead>
+              <tr>
+                <th>Job ID</th>
+                <th>User</th>
+                <th>Subject</th>
+                <th>Status</th>
+                <th>Terkirim / Total</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="adminJobsBody">
+              <tr><td colspan="6" class="muted center">Belum ada campaign.</td></tr>
             </tbody>
           </table>
         </div>

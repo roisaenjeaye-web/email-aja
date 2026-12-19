@@ -12,6 +12,7 @@ const state = {
   isVercel: false,
   googleEnabled: false,
   googleCallbackUrl: '',
+  registrationEnabled: true,
   user: null,
   authMode: 'login',
   clientCancel: false,
@@ -1052,11 +1053,24 @@ function renderAuthUI() {
   const gate = el('authGate');
   const main = el('mainAppContent');
   const bar = el('accountBar');
+  const adminSec = el('sec-admin');
+  const navAdmin = el('navAdminLink');
+
+  // Toggle Daftar Baru tab visibility based on admin setting
+  el('tabRegister').classList.toggle('hidden', !state.registrationEnabled);
+  if (!state.registrationEnabled && state.authMode === 'register') {
+    setAuthMode('login');
+  }
 
   if (state.dbConnected && !state.user) {
     gate.classList.remove('hidden');
     main.classList.add('hidden');
     bar.classList.add('hidden');
+    adminSec.classList.add('hidden');
+    navAdmin.classList.add('hidden');
+    if (!state.registrationEnabled) {
+      setFeedback('authFeedback', 'Pendaftaran akun baru saat ini ditutup oleh Admin.', false);
+    }
     return;
   }
 
@@ -1064,7 +1078,12 @@ function renderAuthUI() {
   main.classList.remove('hidden');
 
   if (state.user) {
+    const isAdmin = state.user.role === 'admin';
     bar.classList.remove('hidden');
+    el('adminRoleBadge').classList.toggle('hidden', !isAdmin);
+    adminSec.classList.toggle('hidden', !isAdmin);
+    navAdmin.classList.toggle('hidden', !isAdmin);
+
     el('accountDisplayName').textContent = state.user.name || state.user.email;
     el('accountDisplayEmail').textContent = state.user.email;
     const avatar = el('accountAvatar');
@@ -1082,10 +1101,172 @@ function renderAuthUI() {
     if (linked) {
       el('googleLinkedBadge').textContent = `Google Tertaut: ${state.user.google_email}`;
     }
+
+    if (isAdmin) {
+      loadAdminOverview();
+    }
   } else {
     bar.classList.add('hidden');
+    adminSec.classList.add('hidden');
+    navAdmin.classList.add('hidden');
   }
 }
+
+// ==================== Admin Monitoring & Settings ====================
+
+async function loadAdminOverview() {
+  if (!state.user || state.user.role !== 'admin') return;
+  try {
+    const res = await fetch('/api/admin/overview');
+    const data = await res.json();
+    if (!res.ok || !data.ok) return;
+
+    state.registrationEnabled = Boolean(data.registrationEnabled);
+    updateAdminRegUI();
+    renderAdminUsers(data.users || []);
+    renderAdminActivity(data.activity || []);
+    renderAdminJobs(data.jobs || []);
+  } catch (_) {}
+}
+
+function updateAdminRegUI() {
+  const badge = el('adminRegStatusBadge');
+  const btn = el('btnToggleRegistration');
+  if (state.registrationEnabled) {
+    badge.textContent = 'Pendaftaran: Terbuka';
+    badge.className = 'badge badge-success';
+    btn.textContent = 'Matikan Pendaftaran';
+    btn.className = 'btn btn-danger';
+  } else {
+    badge.textContent = 'Pendaftaran: Ditutup';
+    badge.className = 'badge badge-danger';
+    btn.textContent = 'Aktifkan Pendaftaran';
+    btn.className = 'btn btn-primary';
+  }
+}
+
+function renderAdminUsers(users) {
+  if (!users.length) {
+    el('adminUsersBody').innerHTML = '<tr><td colspan="7" class="muted center">Belum ada user.</td></tr>';
+    return;
+  }
+  el('adminUsersBody').innerHTML = users
+    .map((u) => {
+      const isSelf = Number(u.id) === Number(state.user?.id);
+      const isActive = Number(u.is_active) !== 0;
+      return `<tr>
+        <td>#${u.id}</td>
+        <td><strong>${escapeHtml(u.email)}</strong><br><span class="muted">${escapeHtml(u.name || '-')}</span></td>
+        <td>${escapeHtml(u.role)}</td>
+        <td>${escapeHtml(u.google_email || '-')}</td>
+        <td>${u.total_sent || 0} email (${u.total_jobs || 0} job)</td>
+        <td class="${isActive ? 'status-sent' : 'status-failed'}">${isActive ? 'AKTIF' : 'DIBLOKIR'}</td>
+        <td>
+          ${isSelf ? '<span class="muted">(Kamu)</span>' : `
+            <button type="button" class="btn btn-ghost btn-admin-toggle-active" data-uid="${u.id}" data-next="${isActive ? '0' : '1'}">${isActive ? 'Blokir' : 'Aktifkan'}</button>
+            <button type="button" class="btn btn-ghost btn-admin-toggle-role" data-uid="${u.id}" data-next="${u.role === 'admin' ? 'user' : 'admin'}">${u.role === 'admin' ? 'Jadikan User' : 'Jadikan Admin'}</button>
+          `}
+        </td>
+      </tr>`;
+    })
+    .join('');
+}
+
+function renderAdminActivity(activity) {
+  if (!activity.length) {
+    el('adminActivityBody').innerHTML = '<tr><td colspan="5" class="muted center">Belum ada aktivitas tercatat.</td></tr>';
+    return;
+  }
+  el('adminActivityBody').innerHTML = activity
+    .map((a) => `<tr>
+      <td>${a.created_at ? new Date(a.created_at).toLocaleString('id-ID') : '-'}</td>
+      <td>${escapeHtml(a.user_email || '-')}</td>
+      <td><code>${escapeHtml(a.action)}</code></td>
+      <td>${escapeHtml(a.details || '-')}</td>
+      <td>${escapeHtml(a.ip_address || '-')}</td>
+    </tr>`)
+    .join('');
+}
+
+function renderAdminJobs(jobs) {
+  if (!jobs.length) {
+    el('adminJobsBody').innerHTML = '<tr><td colspan="6" class="muted center">Belum ada campaign.</td></tr>';
+    return;
+  }
+  el('adminJobsBody').innerHTML = jobs
+    .map((j) => `<tr>
+      <td><code>${escapeHtml(j.id)}</code></td>
+      <td>${escapeHtml(j.user_email || '-')}</td>
+      <td>${escapeHtml(j.subject || '-')}</td>
+      <td>${escapeHtml(j.status)}${j.dry_run ? ' (Simulasi)' : ''}</td>
+      <td>${j.sent} / ${j.total} (Gagal: ${j.failed})</td>
+      <td><button type="button" class="btn btn-ghost btn-admin-view-job" data-job-id="${escapeHtml(j.id)}">Lihat Log</button></td>
+    </tr>`)
+    .join('');
+}
+
+el('btnRefreshAdmin').addEventListener('click', loadAdminOverview);
+
+el('btnToggleRegistration').addEventListener('click', async () => {
+  const next = !state.registrationEnabled;
+  const res = await fetch('/api/admin/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ registrationEnabled: next })
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) return setFeedback('adminFeedback', data.error || 'Gagal mengubah pengaturan.', true);
+  state.registrationEnabled = Boolean(data.registrationEnabled);
+  updateAdminRegUI();
+  setFeedback('adminFeedback', state.registrationEnabled ? 'Pendaftaran akun baru sekarang DIBUKA.' : 'Pendaftaran akun baru sekarang DIMATIKAN.', false);
+  loadAdminOverview();
+});
+
+el('adminUsersBody').addEventListener('click', async (e) => {
+  const activeBtn = e.target.closest('.btn-admin-toggle-active');
+  if (activeBtn) {
+    const uid = Number(activeBtn.dataset.uid);
+    const nextActive = activeBtn.dataset.next === '1';
+    await fetch(`/api/admin/users/${uid}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_active: nextActive })
+    });
+    return loadAdminOverview();
+  }
+  const roleBtn = e.target.closest('.btn-admin-toggle-role');
+  if (roleBtn) {
+    const uid = Number(roleBtn.dataset.uid);
+    const nextRole = roleBtn.dataset.next;
+    await fetch(`/api/admin/users/${uid}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: nextRole })
+    });
+    return loadAdminOverview();
+  }
+});
+
+el('adminJobsBody').addEventListener('click', async (e) => {
+  const btn = e.target.closest('.btn-admin-view-job');
+  if (!btn || !btn.dataset.jobId) return;
+  const res = await fetch(`/api/admin/jobs/${encodeURIComponent(btn.dataset.jobId)}/logs`);
+  const data = await res.json();
+  if (!res.ok || !data.ok) return alert(data.error || 'Gagal memuat log.');
+  const logs = data.logs || [];
+  if (!logs.length) return alert('Log kosong untuk job ini.');
+  state.currentLogs = logs.map((l) => ({ ...l, index: l.recipient_index }));
+  el('logTableBody').innerHTML = logs
+    .map((l) => `<tr>
+      <td>${l.recipient_index}</td>
+      <td>${escapeHtml(l.email)}</td>
+      <td>${escapeHtml(l.perusahaan || '-')}</td>
+      <td class="${l.status === 'sent' ? 'status-sent' : 'status-failed'}">${l.status.toUpperCase()}</td>
+      <td>${escapeHtml(l.message)}</td>
+    </tr>`)
+    .join('');
+  el('sec-send').scrollIntoView({ behavior: 'smooth' });
+});
 
 el('tabLogin').addEventListener('click', () => setAuthMode('login'));
 el('tabRegister').addEventListener('click', () => setAuthMode('register'));
@@ -1169,6 +1350,7 @@ async function initApp() {
     state.isVercel = Boolean(auth.isVercel);
     state.googleEnabled = Boolean(auth.googleEnabled);
     state.googleCallbackUrl = auth.googleCallbackUrl || '';
+    state.registrationEnabled = auth.registrationEnabled !== false;
     state.dbConnected = Boolean(auth.dbConnected);
     state.user = auth.user || null;
 
@@ -1197,6 +1379,10 @@ async function initApp() {
       const code = params.get('authError');
       if (code === 'google_not_configured') {
         setFeedback('authFeedback', `Google OAuth belum aktif. Isi GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET di Vercel (Redirect URI: ${state.googleCallbackUrl}).`, true);
+      } else if (code === 'registration_closed') {
+        setFeedback('authFeedback', 'Pendaftaran akun baru sedang ditutup oleh Admin.', true);
+      } else if (code === 'account_disabled') {
+        setFeedback('authFeedback', 'Akun ini telah dinonaktifkan oleh Admin.', true);
       } else {
         setFeedback('authFeedback', `Login Google gagal: ${code}`, true);
       }

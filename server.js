@@ -99,7 +99,12 @@ app.use('/api', async (req, res, next) => {
   if (db.isConnected()) {
     const session = auth.getSessionFromRequest(req);
     if (session && session.uid) {
-      req.user = await db.findUserById(session.uid).catch(() => null);
+      const u = await db.findUserById(session.uid).catch(() => null);
+      if (u && u.is_active === 0) {
+        auth.clearSessionCookie(req, res);
+      } else if (u) {
+        req.user = u;
+      }
     }
   }
 
@@ -123,6 +128,29 @@ app.use('/api', async (req, res, next) => {
   next();
 });
 
+function getClientIp(req) {
+  const fwd = req.headers['x-forwarded-for'];
+  if (fwd) return String(fwd).split(',')[0].trim();
+  return req.socket?.remoteAddress || '';
+}
+
+function audit(req, action, details = '') {
+  db.logActivity({
+    userId: req.user?.id || 0,
+    userEmail: req.user?.email || '',
+    action,
+    details,
+    ip: getClientIp(req)
+  }).catch(() => {});
+}
+
+function requireAdmin(req, res, next) {
+  if (!req.user || req.user.role !== 'admin') {
+    return res.status(403).json({ ok: false, error: 'Khusus Admin.' });
+  }
+  next();
+}
+
 app.post('/api/auth/check', (req, res) => {
   const requiredPin = (process.env.APP_PIN || '').trim();
   if (!requiredPin) {
@@ -135,12 +163,14 @@ app.post('/api/auth/check', (req, res) => {
   return res.status(401).json({ ok: false, requiresPin: true, authorized: false, isVercel: IS_VERCEL, error: 'PIN akses salah.' });
 });
 
-app.get('/api/auth/status', (req, res) => {
+app.get('/api/auth/status', async (req, res) => {
+  const registrationEnabled = await db.isRegistrationEnabled().catch(() => true);
   res.json({
     ok: true,
     requiresPin: Boolean((process.env.APP_PIN || '').trim()),
     isVercel: IS_VERCEL,
     dbConnected: db.isConnected(),
+    registrationEnabled,
     googleEnabled: auth.isGoogleConfigured(),
     googleCallbackUrl: `${auth.getBaseUrl(req)}/api/auth/google/callback`,
     user: req.user || null
@@ -152,6 +182,11 @@ app.post('/api/auth/register', async (req, res) => {
     if (!db.isConnected()) {
       return res.status(400).json({ ok: false, error: 'Database TiDB belum terhubung.' });
     }
+    const allowed = await db.isRegistrationEnabled();
+    if (!allowed) {
+      return res.status(403).json({ ok: false, error: 'Pendaftaran akun baru sedang ditutup oleh Admin.' });
+    }
+
     const email = String(req.body?.email || '').trim().toLowerCase();
     const name = String(req.body?.name || '').trim();
     const password = String(req.body?.password || '');
@@ -175,6 +210,8 @@ app.post('/api/auth/register', async (req, res) => {
       passwordHash
     });
     auth.setSessionCookie(req, res, user);
+    req.user = user;
+    audit(req, 'register', `User baru terdaftar (${user.role})`);
     res.json({ ok: true, user });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message || 'Gagal mendaftar.' });
@@ -193,6 +230,9 @@ app.post('/api/auth/login', async (req, res) => {
     if (!userRow) {
       return res.status(401).json({ ok: false, error: 'Email atau password salah.' });
     }
+    if (userRow.is_active === 0) {
+      return res.status(403).json({ ok: false, error: 'Akun kamu telah dinonaktifkan oleh Admin.' });
+    }
     if (!userRow.password_hash) {
       return res.status(401).json({ ok: false, error: 'Akun ini terdaftar lewat Google. Silakan klik Masuk dengan Google.' });
     }
@@ -202,6 +242,8 @@ app.post('/api/auth/login', async (req, res) => {
 
     const user = await db.findUserById(userRow.id);
     auth.setSessionCookie(req, res, user);
+    req.user = user;
+    audit(req, 'login', 'Login via email/password');
     res.json({ ok: true, user });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message || 'Gagal login.' });
@@ -209,6 +251,7 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 app.post('/api/auth/logout', (req, res) => {
+  if (req.user) audit(req, 'logout', 'Logout');
   auth.clearSessionCookie(req, res);
   res.json({ ok: true });
 });
@@ -258,6 +301,8 @@ app.get('/api/auth/google/callback', async (req, res) => {
         avatarUrl: gUser.avatarUrl
       });
       auth.setSessionCookie(req, res, linked);
+      req.user = linked;
+      audit(req, 'link_google', `Menautkan Google: ${gUser.email}`);
       return res.redirect('/?googleLinked=1');
     }
 
@@ -266,12 +311,19 @@ app.get('/api/auth/google/callback', async (req, res) => {
     if (!user) {
       const byEmail = await db.findUserByEmail(gUser.email);
       if (byEmail) {
+        if (byEmail.is_active === 0) {
+          return res.redirect('/?authError=account_disabled');
+        }
         user = await db.linkGoogleToUser(byEmail.id, {
           googleId: gUser.googleId,
           googleEmail: gUser.email,
           avatarUrl: gUser.avatarUrl
         });
       } else {
+        const allowed = await db.isRegistrationEnabled();
+        if (!allowed) {
+          return res.redirect('/?authError=registration_closed');
+        }
         user = await db.createUser({
           email: gUser.email,
           name: gUser.name,
@@ -282,7 +334,12 @@ app.get('/api/auth/google/callback', async (req, res) => {
         });
       }
     }
+    if (user.is_active === 0) {
+      return res.redirect('/?authError=account_disabled');
+    }
     auth.setSessionCookie(req, res, user);
+    req.user = user;
+    audit(req, 'login_google', `Login via Google (${gUser.email})`);
     res.redirect('/');
   } catch (err) {
     res.redirect(`/?authError=${encodeURIComponent(err.message || 'google_failed')}`);
@@ -293,6 +350,7 @@ app.post('/api/auth/google/unlink', async (req, res) => {
   try {
     if (!req.user) return res.status(401).json({ ok: false, error: 'Belum login.' });
     const updated = await db.unlinkGoogleFromUser(req.user.id);
+    audit(req, 'unlink_google', 'Memutus tautan Google');
     res.json({ ok: true, user: updated });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -485,6 +543,7 @@ app.post('/api/send-test', upload.array('attachments', 10), async (req, res) => 
 
     const info = await transporter.sendMail(mailOptions);
     transporter.close();
+    audit(req, 'send_test', `Ke ${testEmail} via ${senderAddress}`);
     res.json({ ok: true, message: `Email test terkirim ke ${testEmail} (${info.messageId || 'OK'})` });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message || 'Gagal mengirim email test.' });
@@ -516,6 +575,7 @@ app.post('/api/send-one', upload.array('attachments', 10), async (req, res) => {
 
     if (db.isConnected() && index === 1) {
       await db.createJobRecord({ id: jobId, userId: uid, status: 'running', dryRun, subject: bodyData.subject || '', total }).catch(() => {});
+      audit(req, dryRun ? 'send_bulk_dryrun' : 'send_bulk', `Kirim ${total} email | Subject: "${bodyData.subject || ''}"`);
     }
 
     const renderedSubject = renderTemplate(bodyData.subject || '', recipient);
@@ -623,6 +683,7 @@ app.post('/api/start-job', upload.array('attachments', 10), async (req, res) => 
       dryRun
     });
 
+    audit(req, dryRun ? 'start_job_dryrun' : 'start_job', `${recipients.length} target | Subject: "${bodyData.subject}"`);
     res.json({ ok: true, jobId, total: recipients.length, skippedCount });
   } catch (err) {
     for (const f of files) {
@@ -701,6 +762,7 @@ app.post('/api/db/recipients', async (req, res) => {
   try {
     const list = req.body?.recipients || [];
     const saved = await db.upsertRecipients(list, req.user?.id || 0);
+    audit(req, 'save_recipients', `Menyimpan ${saved} target penerima ke TiDB`);
     res.json({ ok: true, saved });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -741,6 +803,7 @@ app.post('/api/db/templates', async (req, res) => {
       return res.status(400).json({ ok: false, error: 'Nama template, subject, dan isi email wajib diisi.' });
     }
     const id = await db.saveTemplate({ name, subject, body, is_html }, req.user?.id || 0);
+    audit(req, 'save_template', `Template: "${name}"`);
     res.json({ ok: true, id });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -772,6 +835,7 @@ app.post('/api/db/smtp-profiles', async (req, res) => {
       return res.status(400).json({ ok: false, error: 'Nama profil, host, user, dan password SMTP wajib diisi.' });
     }
     const id = await db.saveSmtpProfile(profile, req.user?.id || 0);
+    audit(req, 'save_smtp_profile', `Profil: "${profile.name}" (${profile.smtp_user})`);
     res.json({ ok: true, id });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -826,6 +890,7 @@ app.post('/api/ai/research-and-draft', async (req, res) => {
     });
 
     const enrichedResults = await enrichTargetsWithAi(prompt, crawlResult.results, activeGeminiKey);
+    audit(req, 'ai_research', `Prompt: "${String(prompt).slice(0, 120)}" -> ${enrichedResults.length} target`);
 
     res.json({
       ok: true,
@@ -858,9 +923,61 @@ app.post('/api/find-companies', async (req, res) => {
       limit,
       serperApiKey: (serperApiKey || process.env.SERPER_API_KEY || '').trim()
     });
+    audit(req, 'find_companies', `Mode: ${mode || 'magang'} | ${posisi || ''} ${lokasi || ''} -> ${result.results.length} target`);
     res.json({ ok: true, ...result });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message || 'Gagal mencari perusahaan.' });
+  }
+});
+
+// ==================== Admin Endpoints ====================
+
+app.get('/api/admin/overview', requireAdmin, async (req, res) => {
+  try {
+    const [registrationEnabled, users, activity, jobs] = await Promise.all([
+      db.isRegistrationEnabled(),
+      db.listAllUsers(),
+      db.listAllActivity(150),
+      db.listAllJobs(100)
+    ]);
+    res.json({ ok: true, registrationEnabled, users, activity, jobs });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/admin/settings', requireAdmin, async (req, res) => {
+  try {
+    const enabled = Boolean(req.body?.registrationEnabled);
+    await db.setSetting('registration_enabled', enabled ? '1' : '0');
+    audit(req, 'admin_toggle_registration', enabled ? 'Pendaftaran DIBUKA oleh Admin' : 'Pendaftaran DITUTUP oleh Admin');
+    res.json({ ok: true, registrationEnabled: enabled });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
+  try {
+    const targetId = Number(req.params.id);
+    if (targetId === Number(req.user.id)) {
+      return res.status(400).json({ ok: false, error: 'Tidak bisa mengubah role/status akun admin milik sendiri.' });
+    }
+    const { role, is_active } = req.body || {};
+    const updated = await db.updateUserAdmin(targetId, { role, is_active });
+    audit(req, 'admin_update_user', `User #${targetId} (${updated?.email || ''}) -> role=${updated?.role}, active=${updated?.is_active}`);
+    res.json({ ok: true, user: updated });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/admin/jobs/:id/logs', requireAdmin, async (req, res) => {
+  try {
+    const logs = await db.getAdminJobLogs(req.params.id);
+    res.json({ ok: true, logs });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
   }
 });
 
