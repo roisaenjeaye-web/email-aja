@@ -531,17 +531,21 @@ function parseRecipientsFromText(rawText) {
   const trimmed = String(rawText || '').trim();
   if (!trimmed) return { recipients: [], columns: [], duplicatesRemoved: 0 };
 
-  // Check if it looks like CSV with headers (has comma/semicolon and "email" in first line)
+  // Check if it looks like CSV/TSV with headers (has comma/semicolon/tab and "email" in first line)
   const firstLine = trimmed.split(/\r?\n/)[0].toLowerCase();
-  const hasDelimiter = firstLine.includes(',') || firstLine.includes(';');
+  const hasTab = firstLine.includes('\t');
+  const hasComma = firstLine.includes(',');
+  const hasSemi = firstLine.includes(';');
+  const hasDelimiter = hasTab || hasComma || hasSemi;
 
   if (hasDelimiter && firstLine.includes('email')) {
-    const delimiter = firstLine.includes(';') && !firstLine.includes(',') ? ';' : ',';
+    const delimiter = hasTab ? '\t' : (hasSemi && !hasComma ? ';' : ',');
     const records = parse(trimmed, {
       columns: true,
       skip_empty_lines: true,
       trim: true,
-      delimiter
+      delimiter,
+      relax_column_count: true
     });
     const rawList = records.map(normalizeRecipientRow).filter((r) => EMAIL_REGEX.test(r.email));
     const { recipients, duplicatesRemoved } = deduplicateRecipients(rawList);
@@ -549,19 +553,54 @@ function parseRecipientsFromText(rawText) {
     return { recipients, columns, duplicatesRemoved };
   }
 
-  // Otherwise treat each line as an email or "email, nama, perusahaan, posisi"
+  // Flexible line parser: handles plain emails, "PT A - hrd@a.com", "Nama <email>", "a@b.com; c@d.com", or Excel rows without header
+  const EMAIL_FINDER = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
   const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const rawList = [];
   for (const line of lines) {
-    const parts = line.split(/[,;\t]+/).map((p) => p.trim());
-    const email = parts[0] || '';
-    if (EMAIL_REGEX.test(email)) {
+    const parts = line.split(/[,;\t]+/).map((p) => p.trim()).filter(Boolean);
+    const firstEmail = parts[0] && EMAIL_REGEX.test(parts[0]) ? parts[0] : '';
+
+    if (firstEmail) {
+      // Standard "email, nama, perusahaan, posisi" or multiple emails separated by comma/semicolon
+      const extraEmails = parts.slice(1).filter((p) => EMAIL_REGEX.test(p));
+      if (extraEmails.length) {
+        for (const em of [firstEmail, ...extraEmails]) {
+          rawList.push({ email: em, nama: '', perusahaan: '', posisi: '' });
+        }
+      } else {
+        rawList.push({
+          email: firstEmail,
+          nama: parts[1] || '',
+          perusahaan: parts[2] || '',
+          posisi: parts[3] || ''
+        });
+      }
+      continue;
+    }
+
+    // Fallback: extract any email(s) anywhere on the line (e.g. "PT Maju <hrd@maju.co.id>" or "PT Maju - hrd@maju.co.id")
+    const foundEmails = line.match(EMAIL_FINDER) || [];
+    if (!foundEmails.length) continue;
+
+    if (foundEmails.length === 1) {
+      const em = foundEmails[0];
+      const remainder = line
+        .replace(em, '')
+        .replace(/[<>()\[\]]/g, ' ')
+        .replace(/^[\s\-–—|:;,]+|[\s\-–—|:;,]+$/g, '')
+        .trim();
+      const extraParts = remainder ? remainder.split(/[,;\t\-|]+/).map((p) => p.trim()).filter(Boolean) : [];
       rawList.push({
-        email,
-        nama: parts[1] || '',
-        perusahaan: parts[2] || '',
-        posisi: parts[3] || ''
+        email: em,
+        nama: extraParts[1] || '',
+        perusahaan: extraParts[0] || '',
+        posisi: extraParts[2] || ''
       });
+    } else {
+      for (const em of foundEmails) {
+        rawList.push({ email: em, nama: '', perusahaan: '', posisi: '' });
+      }
     }
   }
 

@@ -76,6 +76,23 @@ async function waitForHealth(retries = 40) {
     const parsedFile = await (await fetch(`${BASE}/api/parse-csv`, { method: 'POST', body: fd })).json();
     check('parse-csv upload file: 2 target', parsedFile.ok && parsedFile.count === 2, JSON.stringify(parsedFile));
 
+    // 6b. parse-csv freeform ("PT - email", "Nama <email>", multiple emails/line) & Excel TSV
+    const freeText = 'PT Maju Jaya - hrd@maju.co.id\nIbu Sinta <sinta@startup.id>\na@x.com; b@y.com\nhrd@maju.co.id';
+    const parsedFree = await (await fetch(`${BASE}/api/parse-csv`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: freeText })
+    })).json();
+    check('parse-csv freeform: 4 unik, 1 duplikat, perusahaan terbaca', parsedFree.ok && parsedFree.count === 4 && parsedFree.duplicatesRemoved === 1 && parsedFree.recipients[0]?.perusahaan === 'PT Maju Jaya', JSON.stringify(parsedFree));
+
+    const tsvText = 'email\tnama\tperusahaan\nhrd@tsv.id\tBudi\tPT TSV';
+    const parsedTsv = await (await fetch(`${BASE}/api/parse-csv`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: tsvText })
+    })).json();
+    check('parse-csv Excel TSV header: terbaca rapi', parsedTsv.ok && parsedTsv.count === 1 && parsedTsv.recipients[0]?.perusahaan === 'PT TSV', JSON.stringify(parsedTsv));
+
     // 7. Dry-run bulk job (in-memory queue, no TiDB)
     const jobForm = new FormData();
     jobForm.append('smtpConfig', JSON.stringify({ host: 'smtp.invalid', port: 587, user: 'u@x.com', pass: 'p' }));

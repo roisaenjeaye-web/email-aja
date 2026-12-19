@@ -141,6 +141,8 @@ function navigateTo(page, { silent = false, keepScroll = false } = {}) {
     refreshTiDbHistory();
   } else if (target === 'admin' && state.user?.role === 'admin') {
     loadAdminOverview();
+  } else if (target === 'send') {
+    updateSendReadiness();
   }
 }
 
@@ -242,9 +244,20 @@ function updateEstimate() {
   el('estimateBadge').textContent = `Estimasi waktu: ~${mins}m ${secs}d (${count} email)`;
 }
 
+function updateSendReadiness() {
+  const badge = el('sendReadinessBadge');
+  if (!badge) return;
+  const targetCount = state.recipients.length;
+  const fileCount = (el('attachments')?.files || []).length;
+  const poolCount = state.senderPool.length;
+  const senderText = poolCount > 0 ? `${poolCount} akun rotasi` : (el('smtpUser')?.value.trim() ? '1 akun' : 'belum diisi');
+  badge.textContent = `Target: ${targetCount} | Pengirim: ${senderText} | Lampiran: ${fileCount}`;
+}
+
 function renderRecipientsTable() {
   el('recipientCountBadge').textContent = `${state.recipients.length} target`;
   if (el('homeStatTargets')) el('homeStatTargets').textContent = String(state.recipients.length);
+  updateSendReadiness();
   const wrap = el('recipientPreviewWrap');
   if (!state.recipients.length) {
     wrap.classList.add('hidden');
@@ -314,12 +327,13 @@ async function verifySmtpConnection() {
   }
 }
 
-async function parseRecipientsFromText() {
-  const text = el('recipientsText').value.trim();
+async function parseRecipientsFromText(overrideText = null) {
+  const text = (overrideText !== null ? String(overrideText) : el('recipientsText').value).trim();
   if (!text) {
     state.recipients = [];
     renderRecipientsTable();
-    return;
+    setFeedback('recipientsFeedback', '');
+    return 0;
   }
   const res = await fetch('/api/parse-csv', {
     method: 'POST',
@@ -331,10 +345,20 @@ async function parseRecipientsFromText() {
     state.recipients = data.recipients;
     state.columns = data.columns;
     renderRecipientsTable();
+    const dupNote = data.duplicatesRemoved > 0 ? ` (${data.duplicatesRemoved} duplikat dibuang)` : '';
     if (data.duplicatesRemoved > 0) {
-      el('recipientCountBadge').textContent = `${data.recipients.length} target (${data.duplicatesRemoved} duplikat dibuang)`;
+      el('recipientCountBadge').textContent = `${data.recipients.length} target${dupNote}`;
     }
+    setFeedback(
+      'recipientsFeedback',
+      data.recipients.length
+        ? `${data.recipients.length} target valid siap dikirim${dupNote}!`
+        : 'Tidak ada alamat email yang valid ditemukan di teks tersebut.',
+      data.recipients.length === 0
+    );
+    return data.recipients.length;
   }
+  return 0;
 }
 
 async function handleCsvUpload(e) {
@@ -416,8 +440,20 @@ async function sendTestEmail() {
 }
 
 async function startBulkJob() {
+  // Auto-load list automatically if user pasted text in quickSendList or recipientsText without clicking Muat
   if (!state.recipients.length) {
-    setFeedback('sendFeedback', 'Daftar target penerima masih kosong. Klik "Muat & Validasi Daftar" dulu.', true);
+    const quickText = el('quickSendList')?.value.trim() || '';
+    const mainText = el('recipientsText')?.value.trim() || '';
+    if (quickText) {
+      el('recipientsText').value = quickText;
+      await parseRecipientsFromText(quickText);
+    } else if (mainText) {
+      await parseRecipientsFromText(mainText);
+    }
+  }
+
+  if (!state.recipients.length) {
+    setFeedback('sendFeedback', 'Daftar target penerima masih kosong. Paste daftar email di atas atau di halaman Target dulu.', true);
     return;
   }
   if (!validateAttachments()) return;
@@ -793,16 +829,44 @@ function renderAttachmentsList() {
       ? `<li class="${totalClass}">Total: ${(total / 1024 / 1024).toFixed(2)} MB / batas ${(state.maxTotalBytes / 1024 / 1024).toFixed(1)} MB</li>`
       : '');
   validateAttachments();
+  updateSendReadiness();
 }
 
 // Event bindings
 el('btnVerifySmtp').addEventListener('click', verifySmtpConnection);
-el('btnParseRecipients').addEventListener('click', parseRecipientsFromText);
+el('btnParseRecipients').addEventListener('click', () => parseRecipientsFromText());
+el('recipientsText').addEventListener('paste', () => {
+  setTimeout(() => parseRecipientsFromText(), 50);
+});
+el('btnRecipientsToComposer').addEventListener('click', async () => {
+  if (!state.recipients.length && el('recipientsText').value.trim()) {
+    await parseRecipientsFromText();
+  }
+  navigateTo('composer');
+});
+el('btnRecipientsToSend').addEventListener('click', async () => {
+  if (!state.recipients.length && el('recipientsText').value.trim()) {
+    await parseRecipientsFromText();
+  }
+  navigateTo('send');
+});
+el('btnQuickLoadList').addEventListener('click', async () => {
+  const txt = el('quickSendList').value.trim();
+  if (!txt) return setFeedback('sendFeedback', 'Tempel daftar email terlebih dahulu di kotak Quick Paste.', true);
+  el('recipientsText').value = txt;
+  const count = await parseRecipientsFromText(txt);
+  setFeedback(
+    'sendFeedback',
+    count > 0 ? `${count} target berhasil dimuat! Cek pengaturan lalu klik "Mulai Kirim Semua".` : 'Tidak ada email valid ditemukan.',
+    count === 0
+  );
+});
 el('btnClearRecipients').addEventListener('click', () => {
   el('recipientsText').value = '';
   el('csvFile').value = '';
   state.recipients = [];
   renderRecipientsTable();
+  setFeedback('recipientsFeedback', '');
 });
 el('csvFile').addEventListener('change', handleCsvUpload);
 el('btnDownloadSampleCsv').addEventListener('click', downloadSampleCsv);

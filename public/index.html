@@ -550,9 +550,9 @@
             </div>
 
             <div class="form-group">
-              <label for="recipientsText">Atau Paste Daftar Email / CSV di sini</label>
+              <label for="recipientsText">Atau Paste Daftar Email / CSV / Excel di sini (Otomatis Terbaca)</label>
               <textarea id="recipientsText" rows="6"
-                placeholder="email,nama,perusahaan,posisi&#10;hrd@perusahaanA.com,Ibu Sinta,PT Teknologi A,Backend Intern&#10;talent@perusahaanB.com,Tim Rekrutmen,Startup B,UI/UX Intern"></textarea>
+                placeholder="Bisa langsung paste format apa saja:&#10;1) email saja per baris: hrd@perusahaanA.com&#10;2) PT Maju Jaya - hrd@maju.co.id&#10;3) copy-paste langsung dari Excel / Google Sheets&#10;4) email,nama,perusahaan,posisi"></textarea>
             </div>
 
             <div class="inline-actions">
@@ -560,7 +560,10 @@
               <button type="button" id="btnSaveRecipientsDb" class="btn btn-ghost">Simpan TiDB</button>
               <button type="button" id="btnLoadRecipientsDb" class="btn btn-ghost">Muat TiDB</button>
               <button type="button" id="btnClearRecipients" class="btn btn-ghost">Bersihkan</button>
+              <button type="button" id="btnRecipientsToComposer" class="btn btn-primary">Lanjut Tulis Email &rarr;</button>
+              <button type="button" id="btnRecipientsToSend" class="btn btn-secondary">Langsung Kirim &rarr;</button>
             </div>
+            <div id="recipientsFeedback" class="feedback"></div>
 
             <div id="recipientPreviewWrap" class="table-wrap hidden">
               <table>
@@ -661,7 +664,19 @@ Hormat saya,
           <section class="card card-full" id="sec-send">
             <div class="card-header">
               <h2>Pengiriman &amp; Jeda Anti-Spam</h2>
-              <span class="chip" id="estimateBadge">Estimasi waktu: -</span>
+              <div class="inline-actions">
+                <span class="chip" id="sendReadinessBadge">Target: 0 | Lampiran: 0</span>
+                <span class="chip" id="estimateBadge">Estimasi waktu: -</span>
+              </div>
+            </div>
+
+            <div class="form-group" style="background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px;">
+              <label for="quickSendList">Sudah Punya List? Paste Langsung di Sini untuk Kirim Cepat (Opsional)</label>
+              <div class="inline-actions" style="align-items: stretch;">
+                <textarea id="quickSendList" rows="2" style="flex: 1; min-height: 44px;"
+                  placeholder="Paste email, CSV, atau copy-paste Excel di sini (misal: hrd@pt-a.com, PT Maju - career@maju.id)"></textarea>
+                <button type="button" id="btnQuickLoadList" class="btn btn-secondary">Muat List</button>
+              </div>
             </div>
 
             <div class="controls-bar">
