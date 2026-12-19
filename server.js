@@ -87,14 +87,16 @@ app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Optional APP_PIN protection for public deployments (e.g. Vercel)
-app.use('/api', (req, res, next) => {
+app.use('/api', async (req, res, next) => {
   const requiredPin = (process.env.APP_PIN || '').trim();
-  if (!requiredPin) return next();
-  if (req.path === '/health' || req.path === '/auth/check') return next();
-  const provided = String(req.headers['x-app-pin'] || req.query.pin || '').trim();
-  if (provided !== requiredPin) {
-    return res.status(401).json({ ok: false, requiresPin: true, error: 'PIN akses salah atau belum dimasukkan.' });
+  if (requiredPin && req.path !== '/health' && req.path !== '/auth/check' && req.path !== '/auth/status') {
+    const provided = String(req.headers['x-app-pin'] || req.query.pin || '').trim();
+    if (provided !== requiredPin) {
+      return res.status(401).json({ ok: false, requiresPin: true, error: 'PIN akses salah atau belum dimasukkan.' });
+    }
+  }
+  if (req.path !== '/db/connect' && req.path !== '/auth/check' && req.path !== '/auth/status') {
+    await db.ensureConnected().catch(() => {});
   }
   next();
 });
@@ -710,8 +712,6 @@ if (!IS_VERCEL) {
       }
     }
   });
-} else if (process.env.TIDB_HOST && process.env.TIDB_USER) {
-  db.connect().catch(() => {});
 }
 
 function gracefulShutdown() {

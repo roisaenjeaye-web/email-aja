@@ -5,10 +5,60 @@ class TiDBStore {
     this.pool = null;
     this.config = null;
     this.lastError = null;
+    this.connectingPromise = null;
   }
 
   isConnected() {
     return Boolean(this.pool);
+  }
+
+  async ensureConnected() {
+    if (this.pool) return true;
+    if (!process.env.TIDB_HOST || !process.env.TIDB_USER) return false;
+    if (this.connectingPromise) return this.connectingPromise;
+
+    this.connectingPromise = (async () => {
+      try {
+        const host = process.env.TIDB_HOST.trim();
+        const port = Number(process.env.TIDB_PORT || 4000) || 4000;
+        const user = process.env.TIDB_USER.trim();
+        const password = process.env.TIDB_PASSWORD || '';
+        const database = (process.env.TIDB_DATABASE || 'email_aja').trim() || 'email_aja';
+        const useSsl = process.env.TIDB_SSL !== 'false';
+        const sslOption = useSsl ? { minVersion: 'TLSv1.2', rejectUnauthorized: true } : undefined;
+
+        const pool = mysql.createPool({
+          host,
+          port,
+          user,
+          password,
+          database,
+          ssl: sslOption,
+          waitForConnections: true,
+          connectionLimit: 5,
+          connectTimeout: 15000
+        });
+
+        // Fast check: verify DB exists & reachable; fall back to full bootstrap if DB/tables missing
+        try {
+          await pool.query('SELECT 1 FROM jobs LIMIT 1');
+          this.pool = pool;
+          this.config = { host, port, user, database, ssl: useSsl };
+          this.lastError = null;
+          return true;
+        } catch {
+          await pool.end().catch(() => {});
+          return await this.connect();
+        }
+      } catch (err) {
+        this.lastError = err.message || 'Gagal terhubung ke TiDB.';
+        return false;
+      } finally {
+        this.connectingPromise = null;
+      }
+    })();
+
+    return this.connectingPromise;
   }
 
   getStatus() {
