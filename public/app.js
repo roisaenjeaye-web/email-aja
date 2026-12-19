@@ -9,7 +9,23 @@ const state = {
   templates: [],
   currentLogs: [],
   dbConnected: false,
+  isVercel: false,
+  clientCancel: false,
   pollTimer: null
+};
+
+const nativeFetch = window.fetch.bind(window);
+window.fetch = (input, init = {}) => {
+  const url = typeof input === 'string' ? input : input?.url || '';
+  if (url.startsWith('/api/')) {
+    const pin = sessionStorage.getItem('app_pin') || '';
+    if (pin) {
+      const headers = new Headers(init.headers || {});
+      headers.set('x-app-pin', pin);
+      init = { ...init, headers };
+    }
+  }
+  return nativeFetch(input, init);
 };
 
 const el = (id) => document.getElementById(id);
@@ -246,6 +262,10 @@ async function startBulkJob() {
     return;
   }
 
+  if (state.isVercel) {
+    return runClientSideSendQueue();
+  }
+
   setFeedback('sendFeedback', 'Memulai antrean pengiriman...');
   const form = buildFormDataWithAttachments();
   form.append('recipients', JSON.stringify(state.recipients));
@@ -273,7 +293,106 @@ async function startBulkJob() {
 }
 
 async function cancelBulkJob() {
+  if (state.isVercel) {
+    state.clientCancel = true;
+    return;
+  }
   await fetch('/api/cancel-job', { method: 'POST' });
+}
+
+async function runClientSideSendQueue() {
+  const dryRun = el('dryRun').checked;
+  const senders = state.senderPool.length > 0
+    ? state.senderPool
+    : [{
+        ...getSmtpConfig(),
+        fromName: el('fromName').value.trim(),
+        fromEmail: el('fromEmail').value.trim(),
+        replyTo: el('replyTo').value.trim()
+      }];
+
+  if (!dryRun && !senders.some((s) => s.host && s.user && (s.pass || s.profileId))) {
+    setFeedback('sendFeedback', 'Konfigurasi SMTP belum lengkap (atau aktifkan Mode Simulasi).', true);
+    return;
+  }
+
+  const total = state.recipients.length;
+  const jobId = `job_${Date.now()}`;
+  const delaySec = Math.max(0, Number(el('delaySeconds').value) || 0);
+  const jitterSec = Math.max(0, Number(el('jitterSeconds').value) || 0);
+  const batchSize = Math.max(0, Number(el('batchSize').value) || 0);
+  const batchPauseSec = Math.max(0, Number(el('batchPauseSeconds').value) || 0);
+  const files = Array.from(el('attachments').files || []);
+
+  state.clientCancel = false;
+  state.currentLogs = [];
+  el('btnStartSend').disabled = true;
+  el('btnCancelSend').disabled = false;
+  el('serverStatus').textContent = dryRun ? 'Simulasi Berjalan' : 'Mengirim...';
+  el('serverStatus').className = 'badge badge-running';
+  setFeedback('sendFeedback', `Mengirim ${total} email via mode Serverless Vercel (jangan tutup tab ini)...`, false);
+
+  let sent = 0;
+  let failed = 0;
+
+  for (let i = 0; i < total; i++) {
+    if (state.clientCancel) break;
+    const recipient = state.recipients[i];
+    const account = senders[i % senders.length];
+
+    const form = new FormData();
+    for (const f of files) form.append('attachments', f);
+    form.append('account', JSON.stringify(account));
+    form.append('recipient', JSON.stringify(recipient));
+    form.append('subject', el('emailSubject').value);
+    form.append('body', el('emailBody').value);
+    form.append('isHtml', String(el('isHtml').checked));
+    form.append('dryRun', String(dryRun));
+    form.append('jobId', jobId);
+    form.append('index', String(i + 1));
+    form.append('total', String(total));
+    form.append('sentSoFar', String(sent));
+    form.append('failedSoFar', String(failed));
+
+    try {
+      const res = await fetch('/api/send-one', { method: 'POST', body: form });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        sent += 1;
+        state.currentLogs.push({ index: i + 1, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'sent', message: data.message });
+      } else {
+        failed += 1;
+        state.currentLogs.push({ index: i + 1, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'failed', message: data.error || 'Gagal' });
+      }
+    } catch (err) {
+      failed += 1;
+      state.currentLogs.push({ index: i + 1, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'failed', message: err.message });
+    }
+
+    const processed = sent + failed;
+    const pct = Math.round((processed / total) * 100);
+    el('progressText').textContent = `${processed} / ${total} diproses (${pct}%)`;
+    el('progressCounts').textContent = `Terkirim: ${sent} | Gagal: ${failed}`;
+    el('progressFill').style.width = `${pct}%`;
+    el('logTableBody').innerHTML = [...state.currentLogs]
+      .reverse()
+      .map((l) => `<tr><td>${l.index}</td><td>${escapeHtml(l.email)}</td><td>${escapeHtml(l.perusahaan || '-')}</td><td class="${l.status === 'sent' ? 'status-sent' : 'status-failed'}">${l.status.toUpperCase()}</td><td>${escapeHtml(l.message)}</td></tr>`)
+      .join('');
+
+    if (i < total - 1 && !state.clientCancel) {
+      const isBatch = batchSize > 0 && (i + 1) % batchSize === 0;
+      const jitter = jitterSec > 0 ? Math.random() * jitterSec : 0;
+      const waitMs = ((delaySec + jitter) + (isBatch ? batchPauseSec : 0)) * (dryRun ? 100 : 1000);
+      if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+    }
+  }
+
+  el('btnStartSend').disabled = false;
+  el('btnCancelSend').disabled = true;
+  el('serverStatus').textContent = state.clientCancel ? 'Dibatalkan' : 'Selesai';
+  el('serverStatus').className = state.clientCancel ? 'badge badge-danger' : 'badge badge-success';
+  setFeedback('sendFeedback', state.clientCancel ? 'Pengiriman dibatalkan.' : `Selesai! Terkirim: ${sent}, Gagal: ${failed}.`, failed > 0 || state.clientCancel);
+  if (state.dbConnected) refreshTiDbHistory();
 }
 
 function startPolling() {
@@ -913,9 +1032,38 @@ function loadAllTiDbProfilesToPool() {
 el('btnAddToSenderPool').addEventListener('click', addCurrentSmtpToPool);
 el('btnLoadAllSmtpToPool').addEventListener('click', loadAllTiDbProfilesToPool);
 
-loadPresets();
-loadTiDbStatus();
-updatePreview();
+async function initApp() {
+  try {
+    const res = await fetch('/api/auth/status');
+    const auth = await res.json();
+    state.isVercel = Boolean(auth.isVercel);
+    if (auth.requiresPin) {
+      let pin = sessionStorage.getItem('app_pin') || '';
+      while (true) {
+        if (!pin) {
+          pin = prompt('Masukkan PIN Akses (APP_PIN) untuk membuka Email Aja:') || '';
+        }
+        const chk = await fetch('/api/auth/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin })
+        });
+        if (chk.ok) {
+          sessionStorage.setItem('app_pin', pin);
+          break;
+        }
+        pin = '';
+        alert('PIN salah. Coba lagi.');
+      }
+    }
+  } catch (_) {}
+
+  await loadPresets();
+  await loadTiDbStatus();
+  updatePreview();
+}
+
+initApp();
 
 // ==================== Mobile Drawer & PWA Install ====================
 

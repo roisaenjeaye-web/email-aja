@@ -15,20 +15,34 @@ const { planUniversalCampaign, enrichTargetsWithAi } = require('./src/ai');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-const uploadDir = path.join(__dirname, 'uploads');
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
+const IS_VERCEL = Boolean(process.env.VERCEL);
+
+let storage;
+if (IS_VERCEL) {
+  storage = multer.memoryStorage();
 } else {
-  // Clean up any stale temp files older than 1 hour on startup
-  const oneHourAgo = Date.now() - 3600 * 1000;
-  for (const name of fs.readdirSync(uploadDir)) {
-    const fullPath = path.join(uploadDir, name);
-    try {
-      if (fs.statSync(fullPath).mtimeMs < oneHourAgo) {
-        fs.unlinkSync(fullPath);
-      }
-    } catch {}
+  const uploadDir = path.join(__dirname, 'uploads');
+  if (!fs.existsSync(uploadDir)) {
+    fs.mkdirSync(uploadDir, { recursive: true });
+  } else {
+    // Clean up any stale temp files older than 1 hour on startup
+    const oneHourAgo = Date.now() - 3600 * 1000;
+    for (const name of fs.readdirSync(uploadDir)) {
+      const fullPath = path.join(uploadDir, name);
+      try {
+        if (fs.statSync(fullPath).mtimeMs < oneHourAgo) {
+          fs.unlinkSync(fullPath);
+        }
+      } catch {}
+    }
   }
+  storage = multer.diskStorage({
+    destination: (_, __, cb) => cb(null, uploadDir),
+    filename: (_, file, cb) => {
+      const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+      cb(null, `${Date.now()}_${safeName}`);
+    }
+  });
 }
 
 app.disable('x-powered-by');
@@ -39,14 +53,6 @@ app.use((_, res, next) => {
   next();
 });
 
-const storage = multer.diskStorage({
-  destination: (_, __, cb) => cb(null, uploadDir),
-  filename: (_, file, cb) => {
-    const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-    cb(null, `${Date.now()}_${safeName}`);
-  }
-});
-
 const upload = multer({
   storage,
   limits: {
@@ -54,6 +60,21 @@ const upload = multer({
     files: 10
   }
 });
+
+function toNodemailerAttachment(file) {
+  if (file.buffer) {
+    return { filename: file.originalname, content: file.buffer };
+  }
+  return { filename: file.originalname, path: file.path };
+}
+
+function cleanupUploadedFiles(files = []) {
+  for (const f of files) {
+    if (f && f.path) {
+      fs.unlink(f.path, () => {});
+    }
+  }
+}
 
 app.disable('x-powered-by');
 app.use((_, res, next) => {
@@ -65,6 +86,38 @@ app.use((_, res, next) => {
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Optional APP_PIN protection for public deployments (e.g. Vercel)
+app.use('/api', (req, res, next) => {
+  const requiredPin = (process.env.APP_PIN || '').trim();
+  if (!requiredPin) return next();
+  if (req.path === '/health' || req.path === '/auth/check') return next();
+  const provided = String(req.headers['x-app-pin'] || req.query.pin || '').trim();
+  if (provided !== requiredPin) {
+    return res.status(401).json({ ok: false, requiresPin: true, error: 'PIN akses salah atau belum dimasukkan.' });
+  }
+  next();
+});
+
+app.post('/api/auth/check', (req, res) => {
+  const requiredPin = (process.env.APP_PIN || '').trim();
+  if (!requiredPin) {
+    return res.json({ ok: true, requiresPin: false, isVercel: IS_VERCEL });
+  }
+  const provided = String(req.body?.pin || req.headers['x-app-pin'] || '').trim();
+  if (provided === requiredPin) {
+    return res.json({ ok: true, requiresPin: true, authorized: true, isVercel: IS_VERCEL });
+  }
+  return res.status(401).json({ ok: false, requiresPin: true, authorized: false, isVercel: IS_VERCEL, error: 'PIN akses salah.' });
+});
+
+app.get('/api/auth/status', (_, res) => {
+  res.json({
+    ok: true,
+    requiresPin: Boolean((process.env.APP_PIN || '').trim()),
+    isVercel: IS_VERCEL
+  });
+});
 
 // Clean up any stale temporary uploads older than 1 hour on startup
 try {
@@ -251,7 +304,7 @@ app.post('/api/send-test', upload.array('attachments', 10), async (req, res) => 
       from: formattedFrom,
       to: testEmail,
       subject: `[TEST] ${renderedSubject}`,
-      attachments: files.map((f) => ({ filename: f.originalname, path: f.path }))
+      attachments: files.map(toNodemailerAttachment)
     };
 
     if (replyTo) mailOptions.replyTo = replyTo;
@@ -268,9 +321,82 @@ app.post('/api/send-test', upload.array('attachments', 10), async (req, res) => 
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message || 'Gagal mengirim email test.' });
   } finally {
-    for (const f of files) {
-      fs.unlink(f.path, () => {});
+    cleanupUploadedFiles(files);
+  }
+});
+
+// Single-email serverless endpoint (used by Vercel client-side queue)
+app.post('/api/send-one', upload.array('attachments', 10), async (req, res) => {
+  const files = req.files || [];
+  try {
+    const bodyData = req.body || {};
+    const rawAcc = typeof bodyData.account === 'string' ? JSON.parse(bodyData.account || '{}') : (bodyData.account || {});
+    const account = await resolveSmtpAccount(rawAcc);
+    const recipient = typeof bodyData.recipient === 'string' ? JSON.parse(bodyData.recipient || '{}') : (bodyData.recipient || {});
+    const dryRun = bodyData.dryRun === 'true' || bodyData.dryRun === true;
+    const isHtml = bodyData.isHtml === 'true' || bodyData.isHtml === true;
+    const jobId = bodyData.jobId || `job_${Date.now()}`;
+    const index = Number(bodyData.index) || 1;
+    const total = Number(bodyData.total) || 1;
+    const sentSoFar = Number(bodyData.sentSoFar) || 0;
+    const failedSoFar = Number(bodyData.failedSoFar) || 0;
+
+    if (!recipient.email) {
+      throw new Error('Email penerima tidak valid.');
     }
+
+    if (db.isConnected() && index === 1) {
+      await db.createJobRecord({ id: jobId, status: 'running', dryRun, subject: bodyData.subject || '', total }).catch(() => {});
+    }
+
+    const renderedSubject = renderTemplate(bodyData.subject || '', recipient);
+    const renderedBody = renderTemplate(bodyData.body || '', recipient);
+    const senderLabel = account.fromEmail || account.user || 'SMTP';
+
+    if (dryRun) {
+      const msg = `[SIMULASI via ${senderLabel}] Subject: "${renderedSubject}" (${files.length} lampiran)`;
+      if (db.isConnected()) {
+        await db.appendJobLog(jobId, { index, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'sent', message: msg }).catch(() => {});
+        await db.updateJobRecord({ id: jobId, status: index >= total ? 'completed' : 'running', sent: sentSoFar + 1, failed: failedSoFar }).catch(() => {});
+      }
+      return res.json({ ok: true, status: 'sent', message: msg });
+    }
+
+    if (!account.host || !account.user || !account.pass) {
+      throw new Error('Konfigurasi SMTP akun pengirim belum lengkap.');
+    }
+
+    const transporter = createTransporter(account);
+    const senderAddress = account.fromEmail || account.user;
+    const formattedFrom = account.fromName ? `"${account.fromName.replace(/"/g, '')}" <${senderAddress}>` : senderAddress;
+
+    const mailOptions = {
+      from: formattedFrom,
+      to: recipient.email,
+      subject: renderedSubject,
+      attachments: files.map(toNodemailerAttachment)
+    };
+    if (account.replyTo) mailOptions.replyTo = account.replyTo;
+    if (isHtml) {
+      mailOptions.html = renderedBody;
+    } else {
+      mailOptions.text = renderedBody;
+      mailOptions.html = textToSimpleHtml(renderedBody);
+    }
+
+    const info = await transporter.sendMail(mailOptions);
+    transporter.close();
+
+    const msg = `Terkirim via ${senderAddress} (${info.messageId || 'OK'})`;
+    if (db.isConnected()) {
+      await db.appendJobLog(jobId, { index, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'sent', message: msg }).catch(() => {});
+      await db.updateJobRecord({ id: jobId, status: index >= total ? 'completed' : 'running', sent: sentSoFar + 1, failed: failedSoFar }).catch(() => {});
+    }
+    res.json({ ok: true, status: 'sent', message: msg });
+  } catch (err) {
+    res.status(400).json({ ok: false, status: 'failed', error: err.message || 'Gagal mengirim email' });
+  } finally {
+    cleanupUploadedFiles(files);
   }
 });
 
@@ -347,6 +473,7 @@ app.post('/api/cancel-job', (_, res) => {
 // ==================== TiDB Endpoints ====================
 
 function saveTiDbConfigToEnv(cfg) {
+  if (IS_VERCEL) return;
   const envPath = path.join(__dirname, '.env');
   const existing = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
   const lines = existing.split(/\r?\n/).filter((l) => l.trim() !== '');
@@ -570,19 +697,25 @@ app.get('/api/health', (_, res) => {
   res.json({ ok: true, uptime: process.uptime(), dbConnected: db.isConnected() });
 });
 
-const server = app.listen(PORT, async () => {
-  console.log(`Email Aja server berjalan di http://localhost:${PORT}`);
-  if (process.env.TIDB_HOST && process.env.TIDB_USER) {
-    try {
-      await db.connect();
-      console.log('TiDB terhubung & skema tabel siap.');
-    } catch (err) {
-      console.warn('Gagal auto-connect ke TiDB:', err.message);
+let server = null;
+if (!IS_VERCEL) {
+  server = app.listen(PORT, async () => {
+    console.log(`Email Aja server berjalan di http://localhost:${PORT}`);
+    if (process.env.TIDB_HOST && process.env.TIDB_USER) {
+      try {
+        await db.connect();
+        console.log('TiDB terhubung & skema tabel siap.');
+      } catch (err) {
+        console.warn('Gagal auto-connect ke TiDB:', err.message);
+      }
     }
-  }
-});
+  });
+} else if (process.env.TIDB_HOST && process.env.TIDB_USER) {
+  db.connect().catch(() => {});
+}
 
 function gracefulShutdown() {
+  if (!server) return process.exit(0);
   server.close(async () => {
     if (db.pool) {
       await db.pool.end().catch(() => {});
@@ -593,3 +726,5 @@ function gracefulShutdown() {
 
 process.on('SIGINT', gracefulShutdown);
 process.on('SIGTERM', gracefulShutdown);
+
+module.exports = app;
