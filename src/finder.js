@@ -51,9 +51,28 @@ function getModeConfig(mode = 'magang') {
   return MODE_CONFIG[mode] || MODE_CONFIG.magang;
 }
 
+function isPrivateOrLocalHost(hostname) {
+  const h = String(hostname || '').toLowerCase();
+  if (!h || h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (h === '::1' || h === '[::1]') return true;
+  // Check IPv4 private / loopback / link-local ranges
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [, a, b] = ipv4.map(Number);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  return false;
+}
+
 function isIgnoredDomain(urlStr) {
   try {
-    const host = new URL(urlStr).hostname.toLowerCase();
+    const parsed = new URL(urlStr);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
+    const host = parsed.hostname.toLowerCase();
+    if (isPrivateOrLocalHost(host)) return true;
     return IGNORED_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
   } catch {
     return true;
@@ -98,7 +117,14 @@ function extractCompanyName(html, fallbackUrl) {
   }
 }
 
-async function fetchTextWithTimeout(url, timeoutMs = 6000) {
+async function fetchTextWithTimeout(url, timeoutMs = 5500, maxBytes = 512 * 1024) {
+  try {
+    const parsed = new URL(url);
+    if (isPrivateOrLocalHost(parsed.hostname)) return '';
+  } catch {
+    return '';
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -109,10 +135,25 @@ async function fetchTextWithTimeout(url, timeoutMs = 6000) {
         'Accept': 'text/html,application/xhtml+xml'
       }
     });
-    if (!res.ok) return '';
+    if (!res.ok || !res.body) return '';
     const ct = res.headers.get('content-type') || '';
     if (!ct.includes('text/html') && !ct.includes('text/plain')) return '';
-    return await res.text();
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8', { fatal: false });
+    let total = 0;
+    let out = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      out += decoder.decode(value, { stream: true });
+      if (total >= maxBytes) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+    return out;
   } catch {
     return '';
   } finally {
@@ -199,16 +240,19 @@ async function crawlSiteForEmails(targetUrl, fallbackTitle = '', mode = 'magang'
   let sourceUrl = targetUrl;
 
   if (!emails.length) {
-    const subPaths = getModeConfig(mode).subPaths;
-    for (const sub of subPaths) {
-      const subUrl = `${origin}${sub}`;
-      const subHtml = await fetchTextWithTimeout(subUrl, 4500);
-      const found = extractEmailsFromHtml(subHtml, mode, customKeywords);
-      if (found.length) {
-        emails = found;
-        sourceUrl = subUrl;
-        break;
-      }
+    const subPaths = getModeConfig(mode).subPaths.slice(0, 3);
+    const subResults = await Promise.all(
+      subPaths.map(async (sub) => {
+        const subUrl = `${origin}${sub}`;
+        const subHtml = await fetchTextWithTimeout(subUrl, 4000);
+        const found = extractEmailsFromHtml(subHtml, mode, customKeywords);
+        return found.length ? { found, subUrl } : null;
+      })
+    );
+    const hit = subResults.find(Boolean);
+    if (hit) {
+      emails = hit.found;
+      sourceUrl = hit.subUrl;
     }
   }
 

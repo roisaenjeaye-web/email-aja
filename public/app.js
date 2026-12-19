@@ -4,6 +4,7 @@ const state = {
   columns: [],
   foundCompanies: [],
   senderPool: [],
+  loadedProfileId: null,
   smtpProfiles: [],
   templates: [],
   currentLogs: [],
@@ -31,12 +32,14 @@ function renderTemplateClient(tpl, vars = {}) {
 }
 
 function getSmtpConfig() {
+  const passVal = el('smtpPass').value;
   return {
+    profileId: !passVal && state.loadedProfileId ? state.loadedProfileId : undefined,
     host: el('smtpHost').value.trim(),
     port: Number(el('smtpPort').value) || 587,
     secure: el('smtpSecure').checked,
     user: el('smtpUser').value.trim(),
-    pass: el('smtpPass').value
+    pass: passVal
   };
 }
 
@@ -78,7 +81,7 @@ function renderRecipientsTable() {
   wrap.classList.remove('hidden');
   const cols = state.columns.length ? state.columns : Object.keys(state.recipients[0]);
 
-  el('recipientTableHead').innerHTML = cols.map((c) => `<th>${c}</th>`).join('');
+  el('recipientTableHead').innerHTML = cols.map((c) => `<th>${escapeHtml(c)}</th>`).join('');
   el('recipientTableBody').innerHTML = state.recipients
     .slice(0, 50)
     .map((r) => `<tr>${cols.map((c) => `<td>${escapeHtml(r[c] || '')}</td>`).join('')}</tr>`)
@@ -91,7 +94,9 @@ function escapeHtml(str) {
   return String(str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 async function loadPresets() {
@@ -472,16 +477,18 @@ function loadSelectedSmtpProfile() {
   const id = Number(el('savedSmtpSelect').value);
   const p = state.smtpProfiles.find((x) => x.id === id);
   if (!p) return;
+  state.loadedProfileId = p.id;
   if (p.preset_id) el('presetSelect').value = p.preset_id;
   el('smtpHost').value = p.host;
   el('smtpPort').value = p.port;
   el('smtpSecure').checked = Boolean(p.secure);
   el('smtpUser').value = p.smtp_user;
-  el('smtpPass').value = p.smtp_pass;
+  el('smtpPass').value = '';
+  el('smtpPass').placeholder = '(Tersimpan aman di TiDB — kosongkan jika tidak diubah)';
   el('fromName').value = p.from_name || '';
   el('fromEmail').value = p.from_email || '';
   el('replyTo').value = p.reply_to || '';
-  setFeedback('smtpFeedback', `Profil "${p.name}" dimuat.`, false);
+  setFeedback('smtpFeedback', `Profil "${p.name}" dimuat (password aman di server).`, false);
 }
 
 async function deleteSelectedSmtpProfile() {
@@ -585,10 +592,17 @@ async function refreshTiDbHistory() {
       <td>${escapeHtml(j.status)}${j.dry_run ? ' (Simulasi)' : ''}</td>
       <td>${j.sent} / ${j.total} (Gagal: ${j.failed})</td>
       <td>${j.started_at ? new Date(j.started_at).toLocaleString('id-ID') : '-'}</td>
-      <td><button type="button" class="btn btn-ghost" onclick="viewJobLogs('${escapeHtml(j.id)}')">Lihat Log</button></td>
+      <td><button type="button" class="btn btn-ghost btn-view-logs" data-job-id="${escapeHtml(j.id)}">Lihat Log</button></td>
     </tr>`)
     .join('');
 }
+
+el('historyTableBody').addEventListener('click', (e) => {
+  const btn = e.target.closest('.btn-view-logs');
+  if (btn && btn.dataset.jobId) {
+    window.viewJobLogs(btn.dataset.jobId);
+  }
+});
 
 window.viewJobLogs = async function (jobId) {
   const res = await fetch(`/api/db/jobs/${encodeURIComponent(jobId)}/logs`);
@@ -854,7 +868,7 @@ window.removeSenderFromPool = function (idx) {
 
 function addCurrentSmtpToPool() {
   const cfg = getSmtpConfig();
-  if (!cfg.host || !cfg.user || !cfg.pass) {
+  if (!cfg.host || !cfg.user || (!cfg.pass && !cfg.profileId)) {
     return setFeedback('smtpFeedback', 'Isi Host, SMTP User, dan Password sebelum menambahkan ke Pool.', true);
   }
   const exists = state.senderPool.some((s) => s.user.toLowerCase() === cfg.user.toLowerCase() && s.host === cfg.host);
@@ -880,11 +894,12 @@ function loadAllTiDbProfilesToPool() {
     const exists = state.senderPool.some((s) => s.user.toLowerCase() === p.smtp_user.toLowerCase() && s.host === p.host);
     if (exists) continue;
     state.senderPool.push({
+      profileId: p.id,
       host: p.host,
       port: p.port,
       secure: Boolean(p.secure),
       user: p.smtp_user,
-      pass: p.smtp_pass,
+      pass: '',
       fromName: p.from_name || '',
       fromEmail: p.from_email || '',
       replyTo: p.reply_to || ''

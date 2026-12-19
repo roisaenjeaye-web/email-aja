@@ -188,18 +188,28 @@ class TiDBStore {
 
   async upsertRecipients(recipients = []) {
     const pool = this._requirePool();
+    const valid = recipients.filter((r) => r && r.email);
+    if (!valid.length) return 0;
+
+    const chunkSize = 50;
     let count = 0;
-    for (const r of recipients) {
-      if (!r.email) continue;
-      const { email, nama = '', perusahaan = '', posisi = '', id, created_at, ...rest } = r;
-      const extraJson = Object.keys(rest).length ? JSON.stringify(rest) : null;
+    for (let i = 0; i < valid.length; i += chunkSize) {
+      const chunk = valid.slice(i, i + chunkSize);
+      const values = [];
+      const placeholders = [];
+      for (const r of chunk) {
+        const { email, nama = '', perusahaan = '', posisi = '', id, created_at, ...rest } = r;
+        const extraJson = Object.keys(rest).length ? JSON.stringify(rest) : null;
+        placeholders.push('(?, ?, ?, ?, ?)');
+        values.push(email, nama, perusahaan, posisi, extraJson);
+      }
       await pool.query(
         `INSERT INTO recipients (email, nama, perusahaan, posisi, extra_json)
-         VALUES (?, ?, ?, ?, ?)
+         VALUES ${placeholders.join(', ')}
          ON DUPLICATE KEY UPDATE nama = VALUES(nama), perusahaan = VALUES(perusahaan), posisi = VALUES(posisi), extra_json = VALUES(extra_json)`,
-        [email, nama, perusahaan, posisi, extraJson]
+        values
       );
-      count += 1;
+      count += chunk.length;
     }
     return count;
   }
@@ -238,8 +248,14 @@ class TiDBStore {
   // --- SMTP Profiles ---
   async listSmtpProfiles() {
     const pool = this._requirePool();
-    const [rows] = await pool.query('SELECT id, name, preset_id, host, port, secure, smtp_user, smtp_pass, from_name, from_email, reply_to, created_at FROM smtp_profiles ORDER BY id DESC');
-    return rows;
+    const [rows] = await pool.query('SELECT id, name, preset_id, host, port, secure, smtp_user, from_name, from_email, reply_to, created_at FROM smtp_profiles ORDER BY id DESC');
+    return rows.map((r) => ({ ...r, has_pass: true }));
+  }
+
+  async getSmtpProfileById(id) {
+    const pool = this._requirePool();
+    const [rows] = await pool.query('SELECT id, name, preset_id, host, port, secure, smtp_user, smtp_pass, from_name, from_email, reply_to FROM smtp_profiles WHERE id = ? LIMIT 1', [id]);
+    return rows[0] || null;
   }
 
   async saveSmtpProfile(profile) {

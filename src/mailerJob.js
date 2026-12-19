@@ -35,10 +35,17 @@ class MailerJobManager {
     return this.currentJob.status === 'running';
   }
 
+  _pushLog(entry) {
+    this.currentJob.logs.push(entry);
+    if (this.currentJob.logs.length > 250) {
+      this.currentJob.logs.shift();
+    }
+  }
+
   getStatus() {
     return {
       ...this.currentJob,
-      logs: this.currentJob.logs.slice(-250)
+      logs: this.currentJob.logs
     };
   }
 
@@ -182,7 +189,7 @@ class MailerJobManager {
               message: `[SIMULASI via ${senderLabel}] Subject: "${renderedSubject}" (${mailAttachments.length} lampiran)`,
               timestamp: new Date().toISOString()
             };
-            this.currentJob.logs.push(logEntry);
+            this._pushLog(logEntry);
             db.appendJobLog(this.currentJob.id, logEntry).catch(() => {});
           } else {
             const { transporter, account } = transporters[senderIdx];
@@ -220,7 +227,7 @@ class MailerJobManager {
               message: `Terkirim via ${senderAddress} (${info.messageId || 'OK'})`,
               timestamp: new Date().toISOString()
             };
-            this.currentJob.logs.push(logEntry);
+            this._pushLog(logEntry);
             db.appendJobLog(this.currentJob.id, logEntry).catch(() => {});
           }
         } catch (err) {
@@ -234,7 +241,7 @@ class MailerJobManager {
             message: `[via ${senderLabel}] ${err.message || 'Gagal mengirim email'}`,
             timestamp: new Date().toISOString()
           };
-          this.currentJob.logs.push(logEntry);
+          this._pushLog(logEntry);
           db.appendJobLog(this.currentJob.id, logEntry).catch(() => {});
         }
         db.updateJobRecord(this.currentJob).catch(() => {});

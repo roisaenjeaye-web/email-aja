@@ -18,7 +18,26 @@ const PORT = process.env.PORT || 3000;
 const uploadDir = path.join(__dirname, 'uploads');
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
+} else {
+  // Clean up any stale temp files older than 1 hour on startup
+  const oneHourAgo = Date.now() - 3600 * 1000;
+  for (const name of fs.readdirSync(uploadDir)) {
+    const fullPath = path.join(uploadDir, name);
+    try {
+      if (fs.statSync(fullPath).mtimeMs < oneHourAgo) {
+        fs.unlinkSync(fullPath);
+      }
+    } catch {}
+  }
 }
+
+app.disable('x-powered-by');
+app.use((_, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  next();
+});
 
 const storage = multer.diskStorage({
   destination: (_, __, cb) => cb(null, uploadDir),
@@ -36,9 +55,47 @@ const upload = multer({
   }
 });
 
+app.disable('x-powered-by');
+app.use((_, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  next();
+});
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Clean up any stale temporary uploads older than 1 hour on startup
+try {
+  const oneHourAgo = Date.now() - 3600 * 1000;
+  for (const fname of fs.readdirSync(uploadDir)) {
+    const fpath = path.join(uploadDir, fname);
+    const stat = fs.statSync(fpath);
+    if (stat.isFile() && stat.mtimeMs < oneHourAgo) {
+      fs.unlinkSync(fpath);
+    }
+  }
+} catch (_) {}
+
+async function resolveSmtpAccount(acc = {}) {
+  if (acc && acc.profileId && db.isConnected()) {
+    const row = await db.getSmtpProfileById(acc.profileId);
+    if (row) {
+      return {
+        host: row.host,
+        port: row.port,
+        secure: Boolean(row.secure),
+        user: row.smtp_user,
+        pass: row.smtp_pass,
+        fromName: acc.fromName || row.from_name || '',
+        fromEmail: acc.fromEmail || row.from_email || '',
+        replyTo: acc.replyTo || row.reply_to || ''
+      };
+    }
+  }
+  return acc;
+}
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -141,7 +198,7 @@ app.get('/api/presets', (_, res) => {
 
 app.post('/api/verify-smtp', async (req, res) => {
   try {
-    const smtpConfig = req.body;
+    const smtpConfig = await resolveSmtpAccount(req.body);
     if (!smtpConfig || !smtpConfig.host || !smtpConfig.user || !smtpConfig.pass) {
       return res.status(400).json({ ok: false, error: 'Host, User, dan Password SMTP wajib diisi.' });
     }
@@ -171,7 +228,8 @@ app.post('/api/parse-csv', upload.single('file'), (req, res) => {
 app.post('/api/send-test', upload.array('attachments', 10), async (req, res) => {
   const files = req.files || [];
   try {
-    const smtpConfig = JSON.parse(req.body.smtpConfig || '{}');
+    const rawSmtp = JSON.parse(req.body.smtpConfig || '{}');
+    const smtpConfig = await resolveSmtpAccount(rawSmtp);
     const sampleRecipient = JSON.parse(req.body.sampleRecipient || '{}');
     const { testEmail, fromName, fromEmail, replyTo, subject, body, isHtml } = req.body;
 
@@ -220,8 +278,10 @@ app.post('/api/start-job', upload.array('attachments', 10), async (req, res) => 
   const files = req.files || [];
   try {
     const bodyData = req.body || {};
-    const smtpConfig = typeof bodyData.smtpConfig === 'string' ? JSON.parse(bodyData.smtpConfig || '{}') : (bodyData.smtpConfig || {});
-    const senderAccounts = typeof bodyData.senderAccounts === 'string' ? JSON.parse(bodyData.senderAccounts || '[]') : (bodyData.senderAccounts || []);
+    const rawSmtp = typeof bodyData.smtpConfig === 'string' ? JSON.parse(bodyData.smtpConfig || '{}') : (bodyData.smtpConfig || {});
+    const smtpConfig = await resolveSmtpAccount(rawSmtp);
+    const rawAccounts = typeof bodyData.senderAccounts === 'string' ? JSON.parse(bodyData.senderAccounts || '[]') : (bodyData.senderAccounts || []);
+    const senderAccounts = await Promise.all((Array.isArray(rawAccounts) ? rawAccounts : []).map(resolveSmtpAccount));
     let recipients = typeof bodyData.recipients === 'string' ? JSON.parse(bodyData.recipients || '[]') : (bodyData.recipients || []);
     const dryRun = bodyData.dryRun === 'true' || bodyData.dryRun === true;
     const skipPreviouslySent = bodyData.skipPreviouslySent === 'true' || bodyData.skipPreviouslySent === true;
