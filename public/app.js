@@ -13,6 +13,11 @@ const state = {
   googleEnabled: false,
   googleCallbackUrl: '',
   registrationEnabled: true,
+  needsBootstrapAdmin: false,
+  maxFileBytes: 15 * 1024 * 1024,
+  maxTotalBytes: 100 * 1024 * 1024,
+  attachmentError: false,
+  resumeJob: null,
   user: null,
   authMode: 'login',
   clientCancel: false,
@@ -20,7 +25,7 @@ const state = {
 };
 
 const nativeFetch = window.fetch.bind(window);
-window.fetch = (input, init = {}) => {
+window.fetch = async (input, init = {}) => {
   const url = typeof input === 'string' ? input : input?.url || '';
   if (url.startsWith('/api/')) {
     const pin = sessionStorage.getItem('app_pin') || '';
@@ -30,7 +35,19 @@ window.fetch = (input, init = {}) => {
       init = { ...init, headers };
     }
   }
-  return nativeFetch(input, init);
+  const res = await nativeFetch(input, init);
+  // Session expired / user logged out elsewhere: bring the auth gate back
+  if (res.status === 401) {
+    try {
+      const data = await res.clone().json();
+      if (data.requiresAuth && state.user) {
+        state.user = null;
+        renderAuthUI();
+        setFeedback('authFeedback', 'Sesi kamu berakhir. Silakan login kembali.', true);
+      }
+    } catch (_) { }
+  }
+  return res;
 };
 
 const el = (id) => document.getElementById(id);
@@ -241,6 +258,7 @@ async function sendTestEmail() {
     setFeedback('sendFeedback', 'Masukkan alamat email tujuan tes terlebih dahulu.', true);
     return;
   }
+  if (!validateAttachments()) return;
   setFeedback('sendFeedback', 'Mengirim email tes...');
   try {
     const form = buildFormDataWithAttachments();
@@ -266,6 +284,7 @@ async function startBulkJob() {
     setFeedback('sendFeedback', 'Daftar target penerima masih kosong. Klik "Muat & Validasi Daftar" dulu.', true);
     return;
   }
+  if (!validateAttachments()) return;
 
   if (state.isVercel) {
     return runClientSideSendQueue();
@@ -305,16 +324,104 @@ async function cancelBulkJob() {
   await fetch('/api/cancel-job', { method: 'POST' });
 }
 
+const PENDING_JOB_KEY = 'emailaja_pending_job_v1';
+const MAX_PERSISTED_LOGS = 150;
+
+function hashString(str) {
+  let h = 5381;
+  for (let i = 0; i < str.length; i++) {
+    h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+  }
+  return String(h >>> 0);
+}
+
+function queueFingerprint() {
+  return hashString([
+    el('emailSubject').value,
+    el('emailBody').value,
+    state.recipients.map((r) => String(r.email || '').toLowerCase()).join(',')
+  ].join('|'));
+}
+
+function loadPendingJob() {
+  try {
+    const raw = localStorage.getItem(PENDING_JOB_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function savePendingJob(data) {
+  try {
+    if (data) localStorage.setItem(PENDING_JOB_KEY, JSON.stringify(data));
+    else localStorage.removeItem(PENDING_JOB_KEY);
+  } catch (_) { }
+}
+
+function clearPendingJob() {
+  state.resumeJob = null;
+  savePendingJob(null);
+}
+
+function renderLogRows(logs) {
+  el('logTableBody').innerHTML = [...logs]
+    .reverse()
+    .map((l) => `<tr><td>${l.index}</td><td>${escapeHtml(l.email)}</td><td>${escapeHtml(l.perusahaan || '-')}</td><td class="${l.status === 'sent' ? 'status-sent' : 'status-failed'}">${String(l.status || '').toUpperCase()}</td><td>${escapeHtml(l.message || '')}</td></tr>`)
+    .join('');
+}
+
+function restorePendingJob() {
+  const pending = loadPendingJob();
+  if (!pending || !pending.jobId || !Array.isArray(pending.recipients) || !pending.recipients.length) return;
+
+  const total = Number(pending.total) || pending.recipients.length;
+  const nextIndex = Number(pending.nextIndex) || 0;
+  if (nextIndex < 1 || nextIndex >= total) {
+    savePendingJob(null);
+    return;
+  }
+
+  state.resumeJob = pending;
+  state.recipients = pending.recipients;
+  state.columns = ['email', 'nama', 'perusahaan', 'posisi'];
+  state.currentLogs = Array.isArray(pending.logs) ? pending.logs : [];
+
+  el('emailSubject').value = pending.subject || '';
+  el('emailBody').value = pending.body || '';
+  el('isHtml').checked = Boolean(pending.isHtml);
+  el('dryRun').checked = Boolean(pending.dryRun);
+  if (pending.delaySec != null) el('delaySeconds').value = pending.delaySec;
+  if (pending.jitterSec != null) el('jitterSeconds').value = pending.jitterSec;
+  if (pending.batchSize != null) el('batchSize').value = pending.batchSize;
+  if (pending.batchPauseSec != null) el('batchPauseSeconds').value = pending.batchPauseSec;
+
+  renderRecipientsTable();
+  renderLogRows(state.currentLogs);
+
+  const pct = total > 0 ? Math.round((nextIndex / total) * 100) : 0;
+  el('progressText').textContent = `${nextIndex} / ${total} diproses (${pct}%)`;
+  el('progressCounts').textContent = `Terkirim: ${pending.sent || 0} | Gagal: ${pending.failed || 0}`;
+  el('progressFill').style.width = `${pct}%`;
+  el('serverStatus').textContent = 'Antrean Terputus';
+  el('serverStatus').className = 'badge badge-running';
+  setFeedback(
+    'sendFeedback',
+    `Ditemukan antrean yang terputus (${nextIndex}/${total} diproses). Klik "Mulai Kirim Semua" untuk melanjutkan — email yang sudah terkirim otomatis dilewati. Pilih ulang lampiran bila sebelumnya ada.`,
+    false
+  );
+}
+
 async function runClientSideSendQueue() {
   const dryRun = el('dryRun').checked;
   const senders = state.senderPool.length > 0
     ? state.senderPool
     : [{
-        ...getSmtpConfig(),
-        fromName: el('fromName').value.trim(),
-        fromEmail: el('fromEmail').value.trim(),
-        replyTo: el('replyTo').value.trim()
-      }];
+      ...getSmtpConfig(),
+      fromName: el('fromName').value.trim(),
+      fromEmail: el('fromEmail').value.trim(),
+      replyTo: el('replyTo').value.trim()
+    }];
 
   if (!dryRun && !senders.some((s) => s.host && s.user && (s.pass || s.profileId))) {
     setFeedback('sendFeedback', 'Konfigurasi SMTP belum lengkap (atau aktifkan Mode Simulasi).', true);
@@ -322,25 +429,68 @@ async function runClientSideSendQueue() {
   }
 
   const total = state.recipients.length;
-  const jobId = `job_${Date.now()}`;
   const delaySec = Math.max(0, Number(el('delaySeconds').value) || 0);
   const jitterSec = Math.max(0, Number(el('jitterSeconds').value) || 0);
   const batchSize = Math.max(0, Number(el('batchSize').value) || 0);
   const batchPauseSec = Math.max(0, Number(el('batchPauseSeconds').value) || 0);
   const files = Array.from(el('attachments').files || []);
+  const subject = el('emailSubject').value;
+  const body = el('emailBody').value;
+  const isHtml = el('isHtml').checked;
+
+  // Resume an interrupted queue when the campaign (subject/body/recipients) is unchanged
+  const fingerprint = queueFingerprint();
+  let jobId = `job_${Date.now()}`;
+  let startIndex = 0;
+  let sent = 0;
+  let failed = 0;
+
+  if (state.resumeJob
+    && state.resumeJob.fingerprint === fingerprint
+    && Number(state.resumeJob.nextIndex) > 0
+    && Number(state.resumeJob.nextIndex) < total) {
+    jobId = state.resumeJob.jobId;
+    startIndex = Number(state.resumeJob.nextIndex);
+    sent = Number(state.resumeJob.sent) || 0;
+    failed = Number(state.resumeJob.failed) || 0;
+    state.currentLogs = Array.isArray(state.resumeJob.logs) ? state.resumeJob.logs : [];
+  } else {
+    state.resumeJob = null;
+    state.currentLogs = [];
+  }
+
+  const persist = (nextIndex) => {
+    if (files.length > 0 || nextIndex < 1) return; // attachments cannot be restored after reload
+    savePendingJob({
+      jobId,
+      total,
+      nextIndex,
+      sent,
+      failed,
+      fingerprint,
+      subject,
+      body,
+      isHtml,
+      dryRun,
+      delaySec,
+      jitterSec,
+      batchSize,
+      batchPauseSec,
+      recipients: state.recipients,
+      logs: state.currentLogs.slice(-MAX_PERSISTED_LOGS)
+    });
+  };
 
   state.clientCancel = false;
-  state.currentLogs = [];
   el('btnStartSend').disabled = true;
   el('btnCancelSend').disabled = false;
   el('serverStatus').textContent = dryRun ? 'Simulasi Berjalan' : 'Mengirim...';
   el('serverStatus').className = 'badge badge-running';
-  setFeedback('sendFeedback', `Mengirim ${total} email via mode Serverless Vercel (jangan tutup tab ini)...`, false);
+  setFeedback('sendFeedback', startIndex > 0
+    ? `Melanjutkan antrean dari target #${startIndex + 1} dari ${total} ...`
+    : `Mengirim ${total} email via mode Serverless Vercel (jangan tutup tab ini)...`, false);
 
-  let sent = 0;
-  let failed = 0;
-
-  for (let i = 0; i < total; i++) {
+  for (let i = startIndex; i < total; i++) {
     if (state.clientCancel) break;
     const recipient = state.recipients[i];
     const account = senders[i % senders.length];
@@ -349,9 +499,9 @@ async function runClientSideSendQueue() {
     for (const f of files) form.append('attachments', f);
     form.append('account', JSON.stringify(account));
     form.append('recipient', JSON.stringify(recipient));
-    form.append('subject', el('emailSubject').value);
-    form.append('body', el('emailBody').value);
-    form.append('isHtml', String(el('isHtml').checked));
+    form.append('subject', subject);
+    form.append('body', body);
+    form.append('isHtml', String(isHtml));
     form.append('dryRun', String(dryRun));
     form.append('jobId', jobId);
     form.append('index', String(i + 1));
@@ -364,25 +514,45 @@ async function runClientSideSendQueue() {
       const data = await res.json();
       if (res.ok && data.ok) {
         sent += 1;
-        state.currentLogs.push({ index: i + 1, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'sent', message: data.message });
+        state.currentLogs.push({
+          index: i + 1,
+          email: recipient.email,
+          nama: recipient.nama || '',
+          perusahaan: recipient.perusahaan || '',
+          status: 'sent',
+          message: data.status === 'skipped' ? (data.message || 'Sudah terkirim (dilewati)') : data.message
+        });
       } else {
         failed += 1;
-        state.currentLogs.push({ index: i + 1, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'failed', message: data.error || 'Gagal' });
+        state.currentLogs.push({
+          index: i + 1,
+          email: recipient.email,
+          nama: recipient.nama || '',
+          perusahaan: recipient.perusahaan || '',
+          status: 'failed',
+          message: data.error || 'Gagal'
+        });
       }
     } catch (err) {
       failed += 1;
-      state.currentLogs.push({ index: i + 1, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'failed', message: err.message });
+      state.currentLogs.push({
+        index: i + 1,
+        email: recipient.email,
+        nama: recipient.nama || '',
+        perusahaan: recipient.perusahaan || '',
+        status: 'failed',
+        message: err.message
+      });
     }
+
+    persist(i + 1);
 
     const processed = sent + failed;
     const pct = Math.round((processed / total) * 100);
     el('progressText').textContent = `${processed} / ${total} diproses (${pct}%)`;
     el('progressCounts').textContent = `Terkirim: ${sent} | Gagal: ${failed}`;
     el('progressFill').style.width = `${pct}%`;
-    el('logTableBody').innerHTML = [...state.currentLogs]
-      .reverse()
-      .map((l) => `<tr><td>${l.index}</td><td>${escapeHtml(l.email)}</td><td>${escapeHtml(l.perusahaan || '-')}</td><td class="${l.status === 'sent' ? 'status-sent' : 'status-failed'}">${l.status.toUpperCase()}</td><td>${escapeHtml(l.message)}</td></tr>`)
-      .join('');
+    renderLogRows(state.currentLogs);
 
     if (i < total - 1 && !state.clientCancel) {
       const isBatch = batchSize > 0 && (i + 1) % batchSize === 0;
@@ -392,6 +562,7 @@ async function runClientSideSendQueue() {
     }
   }
 
+  clearPendingJob();
   el('btnStartSend').disabled = false;
   el('btnCancelSend').disabled = true;
   el('serverStatus').textContent = state.clientCancel ? 'Dibatalkan' : 'Selesai';
@@ -464,11 +635,38 @@ async function pollJobStatus() {
   }
 }
 
+function validateAttachments(showFeedback = true) {
+  const files = Array.from(el('attachments').files || []);
+  let error = '';
+  if (files.length) {
+    const total = files.reduce((s, f) => s + f.size, 0);
+    if (files.some((f) => f.size > state.maxFileBytes)) {
+      error = `Ada lampiran yang melebihi batas ${(state.maxFileBytes / 1024 / 1024).toFixed(1)} MB per file${state.isVercel ? ' (batas payload Vercel)' : ''}.`;
+    } else if (total > state.maxTotalBytes) {
+      error = `Total lampiran ${(total / 1024 / 1024).toFixed(2)} MB melebihi batas ${(state.maxTotalBytes / 1024 / 1024).toFixed(1)} MB${state.isVercel ? ' (batas payload Vercel 4.5 MB)' : ''}.`;
+    }
+  }
+
+  if (error) {
+    state.attachmentError = true;
+    if (showFeedback) setFeedback('sendFeedback', error, true);
+  } else if (state.attachmentError) {
+    state.attachmentError = false;
+    setFeedback('sendFeedback', '');
+  }
+  return !error;
+}
+
 function renderAttachmentsList() {
   const files = Array.from(el('attachments').files || []);
+  const total = files.reduce((s, f) => s + f.size, 0);
+  const totalClass = total > state.maxTotalBytes ? 'status-failed' : '';
   el('attachmentList').innerHTML = files
     .map((f) => `<li>📄 ${escapeHtml(f.name)} (${(f.size / 1024).toFixed(1)} KB)</li>`)
-    .join('');
+    .join('') + (files.length
+      ? `<li class="${totalClass}">Total: ${(total / 1024 / 1024).toFixed(2)} MB / batas ${(state.maxTotalBytes / 1024 / 1024).toFixed(1)} MB</li>`
+      : '');
+  validateAttachments();
 }
 
 // Event bindings
@@ -519,7 +717,7 @@ async function loadTiDbStatus() {
     if (db.connected) {
       await refreshAllTiDbData();
     }
-  } catch (_) {}
+  } catch (_) { }
 }
 
 async function connectTiDb() {
@@ -1057,6 +1255,15 @@ function renderAuthUI() {
   const adminSec = el('sec-admin');
   const navAdmin = el('navAdminLink');
 
+  // Bootstrap hint: no accounts exist yet -> first registration becomes Admin
+  const notice = el('authNotice');
+  if (notice) {
+    notice.classList.toggle('hidden', !state.needsBootstrapAdmin);
+    if (state.needsBootstrapAdmin) {
+      notice.textContent = 'Belum ada akun terdaftar. Daftar sekarang untuk menjadi Admin pertama — pendaftaran publik akan otomatis ditutup setelah akun Admin dibuat.';
+    }
+  }
+
   // Toggle Daftar Baru tab visibility based on admin setting
   el('tabRegister').classList.toggle('hidden', !state.registrationEnabled);
   if (!state.registrationEnabled && state.authMode === 'register') {
@@ -1127,7 +1334,7 @@ async function loadAdminOverview() {
     renderAdminUsers(data.users || []);
     renderAdminActivity(data.activity || []);
     renderAdminJobs(data.jobs || []);
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function updateAdminRegUI() {
@@ -1293,7 +1500,14 @@ el('authForm').addEventListener('submit', async (e) => {
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || 'Autentikasi gagal');
     state.user = data.user;
+    state.needsBootstrapAdmin = false;
+    if (typeof data.registrationEnabled === 'boolean') {
+      state.registrationEnabled = data.registrationEnabled;
+    }
     renderAuthUI();
+    if (data.autoClosedRegistration) {
+      setFeedback('sendFeedback', 'Kamu terdaftar sebagai Admin pertama. Pendaftaran publik otomatis DITUTUP demi keamanan — buka lagi dari Panel Admin bila perlu.', false);
+    }
     await loadTiDbStatus();
   } catch (err) {
     setFeedback('authFeedback', err.message, true);
@@ -1352,8 +1566,22 @@ async function initApp() {
     state.googleEnabled = Boolean(auth.googleEnabled);
     state.googleCallbackUrl = auth.googleCallbackUrl || '';
     state.registrationEnabled = auth.registrationEnabled !== false;
+    state.needsBootstrapAdmin = Boolean(auth.needsBootstrapAdmin);
     state.dbConnected = Boolean(auth.dbConnected);
     state.user = auth.user || null;
+    if (auth.attachmentLimits) {
+      state.maxFileBytes = Number(auth.attachmentLimits.maxFileBytes) || state.maxFileBytes;
+      state.maxTotalBytes = Number(auth.attachmentLimits.maxTotalBytes) || state.maxTotalBytes;
+    }
+    if (el('attachmentLabel')) {
+      const limitText = state.isVercel
+        ? `total maks ${(state.maxTotalBytes / 1024 / 1024).toFixed(1)}MB`
+        : `maks ${(state.maxFileBytes / 1024 / 1024).toFixed(0)}MB/file`;
+      el('attachmentLabel').textContent = `Lampiran File (CV PDF, Proposal, Portofolio — ${limitText})`;
+    }
+    if (state.dbConnected && state.user && auth.smtpEncryption === 'derived-fallback') {
+      setFeedback('smtpFeedback', 'Tips keamanan: set SESSION_SECRET di environment agar password SMTP di database dienkripsi dengan kunci khusus.', false);
+    }
 
     if (auth.hasServerDeepSeek) {
       el('aiServerBadge').textContent = 'DeepSeek Aktif (Server Env)';
@@ -1399,12 +1627,15 @@ async function initApp() {
     } else if (params.get('googleLinked')) {
       window.history.replaceState({}, '', '/');
     }
-  } catch (_) {}
+  } catch (_) { }
 
   renderAuthUI();
   await loadPresets();
   if (!state.dbConnected || state.user) {
     await loadTiDbStatus();
+  }
+  if (state.isVercel) {
+    restorePendingJob();
   }
   updatePreview();
 }
@@ -1444,5 +1675,5 @@ if (btnInstallPwa) {
 }
 
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  navigator.serviceWorker.register('/sw.js').catch(() => { });
 }

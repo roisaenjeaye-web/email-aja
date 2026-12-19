@@ -12,11 +12,17 @@ const db = require('./src/db');
 const auth = require('./src/auth');
 const { findInternshipTargets, findUniversalTargets } = require('./src/finder');
 const { planUniversalCampaign, enrichTargetsWithAi } = require('./src/ai');
+const secretbox = require('./src/secretbox');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
+
+// Vercel serverless functions enforce a ~4.5 MB request body limit, so keep a safe margin there.
+const MAX_FILE_BYTES = IS_VERCEL ? Math.floor(3.5 * 1024 * 1024) : 15 * 1024 * 1024;
+const MAX_TOTAL_ATTACHMENT_BYTES = IS_VERCEL ? 4 * 1024 * 1024 : 100 * 1024 * 1024;
+const AUTO_CLOSE_REGISTRATION = process.env.AUTO_CLOSE_REGISTRATION !== 'false';
 
 let storage;
 if (IS_VERCEL) {
@@ -34,7 +40,7 @@ if (IS_VERCEL) {
         if (fs.statSync(fullPath).mtimeMs < oneHourAgo) {
           fs.unlinkSync(fullPath);
         }
-      } catch {}
+      } catch { }
     }
   }
   storage = multer.diskStorage({
@@ -47,17 +53,21 @@ if (IS_VERCEL) {
 }
 
 app.disable('x-powered-by');
-app.use((_, res, next) => {
+app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   next();
 });
 
 const upload = multer({
   storage,
   limits: {
-    fileSize: 15 * 1024 * 1024, // 15 MB per file
+    fileSize: MAX_FILE_BYTES,
     files: 10
   }
 });
@@ -72,9 +82,41 @@ function toNodemailerAttachment(file) {
 function cleanupUploadedFiles(files = []) {
   for (const f of files) {
     if (f && f.path) {
-      fs.unlink(f.path, () => {});
+      fs.unlink(f.path, () => { });
     }
   }
+}
+
+/**
+ * Multer wrapper that enforces per-file & total attachment limits and always returns JSON errors.
+ */
+function attachmentUpload(req, res, next) {
+  upload.array('attachments', 10)(req, res, (err) => {
+    if (!err) {
+      const files = req.files || [];
+      const totalBytes = files.reduce((sum, f) => sum + (f.size || 0), 0);
+      if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+        cleanupUploadedFiles(files);
+        return res.status(413).json({
+          ok: false,
+          error: `Total ukuran lampiran ${(totalBytes / 1024 / 1024).toFixed(2)} MB melebihi batas ${(MAX_TOTAL_ATTACHMENT_BYTES / 1024 / 1024).toFixed(1)} MB${IS_VERCEL ? ' (batas payload Vercel 4.5 MB)' : ''}. Kompres PDF atau ganti lampiran dengan tautan di isi email.`
+        });
+      }
+      return next();
+    }
+
+    cleanupUploadedFiles(req.files || []);
+    if (err instanceof multer.MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({
+          ok: false,
+          error: `Ukuran satu file melebihi batas ${(MAX_FILE_BYTES / 1024 / 1024).toFixed(1)} MB${IS_VERCEL ? ' (batas payload Vercel)' : ''}.`
+        });
+      }
+      return res.status(400).json({ ok: false, error: `Upload lampiran gagal: ${err.message}` });
+    }
+    return res.status(400).json({ ok: false, error: err?.message || 'Upload lampiran gagal.' });
+  });
 }
 
 app.use(express.json({ limit: '5mb' }));
@@ -82,6 +124,7 @@ app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 app.use('/api', async (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
   const requiredPin = (process.env.APP_PIN || '').trim();
   const publicPinPaths = ['/health', '/auth/check', '/auth/status', '/auth/google', '/auth/google/callback'];
   if (requiredPin && !publicPinPaths.includes(req.path)) {
@@ -91,7 +134,7 @@ app.use('/api', async (req, res, next) => {
     }
   }
   if (req.path !== '/db/connect' && req.path !== '/auth/check') {
-    await db.ensureConnected().catch(() => {});
+    await db.ensureConnected().catch(() => { });
   }
 
   // Attach authenticated user from signed session cookie if DB is connected
@@ -134,6 +177,28 @@ function getClientIp(req) {
   return req.socket?.remoteAddress || '';
 }
 
+// Lightweight in-memory brute-force guard for login/register (per IP + email)
+const authAttempts = new Map();
+function authRateLimited(key, max = 15, windowMs = 15 * 60 * 1000) {
+  const now = Date.now();
+  const entry = authAttempts.get(key);
+  if (!entry || now > entry.resetAt) {
+    authAttempts.set(key, { count: 1, resetAt: now + windowMs });
+    if (authAttempts.size > 2000) {
+      for (const [k, v] of authAttempts) {
+        if (now > v.resetAt) authAttempts.delete(k);
+      }
+    }
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > max;
+}
+
+function resetAuthRateLimit(key) {
+  authAttempts.delete(key);
+}
+
 function audit(req, action, details = '') {
   db.logActivity({
     userId: req.user?.id || 0,
@@ -141,7 +206,7 @@ function audit(req, action, details = '') {
     action,
     details,
     ip: getClientIp(req)
-  }).catch(() => {});
+  }).catch(() => { });
 }
 
 function requireAdmin(req, res, next) {
@@ -165,12 +230,22 @@ app.post('/api/auth/check', (req, res) => {
 
 app.get('/api/auth/status', async (req, res) => {
   const registrationEnabled = await db.isRegistrationEnabled().catch(() => true);
+  const userCount = db.isConnected() ? await db.countUsers().catch(() => null) : null;
   res.json({
     ok: true,
     requiresPin: Boolean((process.env.APP_PIN || '').trim()),
     isVercel: IS_VERCEL,
     dbConnected: db.isConnected(),
     registrationEnabled,
+    needsBootstrapAdmin: db.isConnected() && userCount === 0,
+    userCount,
+    autoCloseRegistration: AUTO_CLOSE_REGISTRATION,
+    smtpEncryption: secretbox.isUsingExplicitKey() ? 'SESSION_SECRET' : 'derived-fallback',
+    attachmentLimits: {
+      maxFileBytes: MAX_FILE_BYTES,
+      maxTotalBytes: MAX_TOTAL_ATTACHMENT_BYTES
+    },
+    version: process.env.VERCEL_GIT_COMMIT_SHA || 'dev',
     googleEnabled: auth.isGoogleConfigured(),
     googleCallbackUrl: `${auth.getBaseUrl(req)}/api/auth/google/callback`,
     hasServerDeepSeek: Boolean((process.env.DEEPSEEK_API_KEY || '').trim()),
@@ -193,6 +268,10 @@ app.post('/api/auth/register', async (req, res) => {
     const name = String(req.body?.name || '').trim();
     const password = String(req.body?.password || '');
 
+    const registerLimitKey = `register:${getClientIp(req)}:${email}`;
+    if (authRateLimited(registerLimitKey, 10)) {
+      return res.status(429).json({ ok: false, error: 'Terlalu banyak percobaan pendaftaran. Coba lagi beberapa menit lagi.' });
+    }
     if (!EMAIL_REGEX.test(email)) {
       return res.status(400).json({ ok: false, error: 'Format email tidak valid.' });
     }
@@ -213,8 +292,23 @@ app.post('/api/auth/register', async (req, res) => {
     });
     auth.setSessionCookie(req, res, user);
     req.user = user;
+    resetAuthRateLimit(registerLimitKey);
     audit(req, 'register', `User baru terdaftar (${user.role})`);
-    res.json({ ok: true, user });
+
+    // Security hardening: the first account is the bootstrap Admin — close public registration automatically
+    let autoClosedRegistration = false;
+    if (user.role === 'admin' && AUTO_CLOSE_REGISTRATION) {
+      const userCount = await db.countUsers().catch(() => 0);
+      if (userCount <= 1) {
+        await db.setSetting('registration_enabled', '0').catch(() => { });
+        autoClosedRegistration = true;
+        audit(req, 'auto_close_registration', 'Pendaftaran ditutup otomatis setelah Admin pertama dibuat');
+      }
+    }
+    const registrationEnabled = autoClosedRegistration
+      ? false
+      : await db.isRegistrationEnabled().catch(() => true);
+    res.json({ ok: true, user, autoClosedRegistration, registrationEnabled });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message || 'Gagal mendaftar.' });
   }
@@ -227,6 +321,11 @@ app.post('/api/auth/login', async (req, res) => {
     }
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
+
+    const loginLimitKey = `login:${getClientIp(req)}:${email}`;
+    if (authRateLimited(loginLimitKey, 15)) {
+      return res.status(429).json({ ok: false, error: 'Terlalu banyak percobaan login. Coba lagi dalam 15 menit.' });
+    }
 
     const userRow = await db.findUserByEmail(email);
     if (!userRow) {
@@ -245,6 +344,7 @@ app.post('/api/auth/login', async (req, res) => {
     const user = await db.findUserById(userRow.id);
     auth.setSessionCookie(req, res, user);
     req.user = user;
+    resetAuthRateLimit(loginLimitKey);
     audit(req, 'login', 'Login via email/password');
     res.json({ ok: true, user });
   } catch (err) {
@@ -334,6 +434,14 @@ app.get('/api/auth/google/callback', async (req, res) => {
           googleEmail: gUser.email,
           avatarUrl: gUser.avatarUrl
         });
+        // First account (bootstrap Admin) registered via Google: close public registration automatically
+        if (user.role === 'admin' && AUTO_CLOSE_REGISTRATION) {
+          const userCount = await db.countUsers().catch(() => 0);
+          if (userCount <= 1) {
+            await db.setSetting('registration_enabled', '0').catch(() => { });
+            audit(req, 'auto_close_registration', 'Pendaftaran ditutup otomatis setelah Admin pertama dibuat (Google)');
+          }
+        }
       }
     }
     if (user.is_active === 0) {
@@ -494,19 +602,22 @@ app.post('/api/parse-csv', upload.single('file'), (req, res) => {
   try {
     let rawText = req.body?.text || '';
     if (req.file) {
-      rawText = fs.readFileSync(req.file.path, 'utf8');
-      fs.unlink(req.file.path, () => {});
+      // Serverless (Vercel) uses memoryStorage (buffer); local mode uses diskStorage (path)
+      rawText = req.file.buffer
+        ? req.file.buffer.toString('utf8')
+        : fs.readFileSync(req.file.path, 'utf8');
+      if (req.file.path) fs.unlink(req.file.path, () => { });
     }
 
     const { recipients, columns, duplicatesRemoved } = parseRecipientsFromText(rawText);
     res.json({ ok: true, count: recipients.length, duplicatesRemoved, columns, recipients });
   } catch (err) {
-    if (req.file) fs.unlink(req.file.path, () => {});
+    if (req.file && req.file.path) fs.unlink(req.file.path, () => { });
     res.status(400).json({ ok: false, error: `Gagal membaca data penerima: ${err.message}` });
   }
 });
 
-app.post('/api/send-test', upload.array('attachments', 10), async (req, res) => {
+app.post('/api/send-test', attachmentUpload, async (req, res) => {
   const files = req.files || [];
   try {
     const rawSmtp = JSON.parse(req.body.smtpConfig || '{}');
@@ -555,7 +666,7 @@ app.post('/api/send-test', upload.array('attachments', 10), async (req, res) => 
 });
 
 // Single-email serverless endpoint (used by Vercel client-side queue)
-app.post('/api/send-one', upload.array('attachments', 10), async (req, res) => {
+app.post('/api/send-one', attachmentUpload, async (req, res) => {
   const files = req.files || [];
   try {
     const bodyData = req.body || {};
@@ -571,12 +682,20 @@ app.post('/api/send-one', upload.array('attachments', 10), async (req, res) => {
     const sentSoFar = Number(bodyData.sentSoFar) || 0;
     const failedSoFar = Number(bodyData.failedSoFar) || 0;
 
-    if (!recipient.email) {
+    if (!EMAIL_REGEX.test(String(recipient.email || '').trim())) {
       throw new Error('Email penerima tidak valid.');
     }
 
+    // Idempotency guard: retried requests for the same job & email are never delivered twice
+    if (db.isConnected() && jobId) {
+      const alreadySent = await db.hasJobLog(jobId, recipient.email).catch(() => false);
+      if (alreadySent) {
+        return res.json({ ok: true, status: 'skipped', message: 'Sudah terkirim di job ini (dilewati otomatis)' });
+      }
+    }
+
     if (db.isConnected() && index === 1) {
-      await db.createJobRecord({ id: jobId, userId: uid, status: 'running', dryRun, subject: bodyData.subject || '', total }).catch(() => {});
+      await db.ensureJobRecord({ id: jobId, userId: uid, status: 'running', dryRun, subject: bodyData.subject || '', total }).catch(() => { });
       audit(req, dryRun ? 'send_bulk_dryrun' : 'send_bulk', `Kirim ${total} email | Subject: "${bodyData.subject || ''}"`);
     }
 
@@ -587,8 +706,8 @@ app.post('/api/send-one', upload.array('attachments', 10), async (req, res) => {
     if (dryRun) {
       const msg = `[SIMULASI via ${senderLabel}] Subject: "${renderedSubject}" (${files.length} lampiran)`;
       if (db.isConnected()) {
-        await db.appendJobLog(jobId, { index, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'sent', message: msg }).catch(() => {});
-        await db.updateJobRecord({ id: jobId, status: index >= total ? 'completed' : 'running', sent: sentSoFar + 1, failed: failedSoFar }).catch(() => {});
+        await db.appendJobLog(jobId, { index, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'sent', message: msg }).catch(() => { });
+        await db.updateJobRecord({ id: jobId, status: index >= total ? 'completed' : 'running', sent: sentSoFar + 1, failed: failedSoFar }).catch(() => { });
       }
       return res.json({ ok: true, status: 'sent', message: msg });
     }
@@ -620,8 +739,8 @@ app.post('/api/send-one', upload.array('attachments', 10), async (req, res) => {
 
     const msg = `Terkirim via ${senderAddress} (${info.messageId || 'OK'})`;
     if (db.isConnected()) {
-      await db.appendJobLog(jobId, { index, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'sent', message: msg }).catch(() => {});
-      await db.updateJobRecord({ id: jobId, status: index >= total ? 'completed' : 'running', sent: sentSoFar + 1, failed: failedSoFar }).catch(() => {});
+      await db.appendJobLog(jobId, { index, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'sent', message: msg }).catch(() => { });
+      await db.updateJobRecord({ id: jobId, status: index >= total ? 'completed' : 'running', sent: sentSoFar + 1, failed: failedSoFar }).catch(() => { });
     }
     res.json({ ok: true, status: 'sent', message: msg });
   } catch (err) {
@@ -631,7 +750,7 @@ app.post('/api/send-one', upload.array('attachments', 10), async (req, res) => {
   }
 });
 
-app.post('/api/start-job', upload.array('attachments', 10), async (req, res) => {
+app.post('/api/start-job', attachmentUpload, async (req, res) => {
   const files = req.files || [];
   try {
     const bodyData = req.body || {};
@@ -650,6 +769,10 @@ app.post('/api/start-job', upload.array('attachments', 10), async (req, res) => 
     }
     if (!Array.isArray(recipients) || recipients.length === 0) {
       throw new Error('Daftar penerima kosong. Tambahkan minimal 1 email.');
+    }
+    recipients = recipients.filter((r) => r && EMAIL_REGEX.test(String(r.email || '').trim()));
+    if (recipients.length === 0) {
+      throw new Error('Tidak ada alamat email penerima yang valid.');
     }
     if (!bodyData.subject || !bodyData.body) {
       throw new Error('Subject dan isi email tidak boleh kosong.');
@@ -689,18 +812,18 @@ app.post('/api/start-job', upload.array('attachments', 10), async (req, res) => 
     res.json({ ok: true, jobId, total: recipients.length, skippedCount });
   } catch (err) {
     for (const f of files) {
-      fs.unlink(f.path, () => {});
+      fs.unlink(f.path, () => { });
     }
     res.status(400).json({ ok: false, error: err.message });
   }
 });
 
-app.get('/api/job-status', (_, res) => {
-  res.json({ ok: true, job: mailerJob.getStatus() });
+app.get('/api/job-status', (req, res) => {
+  res.json({ ok: true, job: mailerJob.getStatus(req.user?.id || 0) });
 });
 
-app.post('/api/cancel-job', (_, res) => {
-  const cancelled = mailerJob.cancel();
+app.post('/api/cancel-job', (req, res) => {
+  const cancelled = mailerJob.cancel(req.user?.id || 0);
   res.json({ ok: cancelled, message: cancelled ? 'Pengiriman dibatalkan.' : 'Tidak ada proses yang berjalan.' });
 });
 
@@ -988,7 +1111,29 @@ app.get('/api/admin/jobs/:id/logs', requireAdmin, async (req, res) => {
 });
 
 app.get('/api/health', (_, res) => {
-  res.json({ ok: true, uptime: process.uptime(), dbConnected: db.isConnected() });
+  res.json({
+    ok: true,
+    uptime: Math.round(process.uptime()),
+    dbConnected: db.isConnected(),
+    isVercel: IS_VERCEL,
+    version: process.env.VERCEL_GIT_COMMIT_SHA || 'dev',
+    smtpSecrets: secretbox.isUsingExplicitKey() ? 'aes-256-gcm (SESSION_SECRET)' : 'aes-256-gcm (derived key)'
+  });
+});
+
+// Global error handler (oversized payloads on serverless, malformed JSON, etc.)
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err?.type === 'entity.too.large' || err?.status === 413 || err?.statusCode === 413) {
+    return res.status(413).json({
+      ok: false,
+      error: 'Payload terlalu besar untuk server ini (batas Vercel 4.5 MB). Kurangi ukuran lampiran atau gunakan tautan di isi email.'
+    });
+  }
+  if (err?.type === 'entity.parse.failed') {
+    return res.status(400).json({ ok: false, error: 'Format JSON tidak valid.' });
+  }
+  return res.status(500).json({ ok: false, error: err?.message || 'Terjadi kesalahan pada server.' });
 });
 
 let server = null;
@@ -1010,7 +1155,7 @@ function gracefulShutdown() {
   if (!server) return process.exit(0);
   server.close(async () => {
     if (db.pool) {
-      await db.pool.end().catch(() => {});
+      await db.pool.end().catch(() => { });
     }
     process.exit(0);
   });

@@ -3,15 +3,47 @@
  * with heuristic fallback when no API key is configured.
  */
 
+async function postJsonWithRetry(url, headers, payload, label, { timeoutMs = 45000, retries = 1 } = {}) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const err = new Error(`${label} error (${res.status}): ${errText.slice(0, 200)}`);
+        err.retryable = res.status === 429 || res.status >= 500;
+        throw err;
+      }
+
+      return await res.json();
+    } catch (err) {
+      lastErr = err;
+      const retryable = err.retryable
+        || err.name === 'TimeoutError'
+        || err.name === 'AbortError'
+        || /fetch failed|ECONNRESET|ETIMEDOUT|socket/i.test(String(err.message || ''));
+      if (attempt >= retries || !retryable) throw err;
+      await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
 async function callDeepSeekJson(apiKey, promptText) {
   const model = process.env.DEEPSEEK_MODEL || 'deepseek-chat';
-  const res = await fetch('https://api.deepseek.com/chat/completions', {
-    method: 'POST',
-    headers: {
+  const data = await postJsonWithRetry(
+    'https://api.deepseek.com/chat/completions',
+    {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${apiKey}`
     },
-    body: JSON.stringify({
+    {
       model,
       messages: [
         { role: 'system', content: 'Kamu adalah asisten riset & outreach. Balas HANYA dengan JSON valid.' },
@@ -19,41 +51,31 @@ async function callDeepSeekJson(apiKey, promptText) {
       ],
       temperature: 0.4,
       response_format: { type: 'json_object' }
-    })
-  });
+    },
+    'DeepSeek API'
+  );
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`DeepSeek API error (${res.status}): ${errText.slice(0, 200)}`);
-  }
-
-  const data = await res.json();
   const raw = data?.choices?.[0]?.message?.content || '{}';
   return JSON.parse(raw);
 }
 
 async function callGeminiJson(apiKey, promptText) {
   const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const data = await postJsonWithRetry(
+    url,
+    { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+    {
       contents: [{ parts: [{ text: promptText }] }],
       generationConfig: {
         temperature: 0.4,
         responseMimeType: 'application/json'
       }
-    })
-  });
+    },
+    'Gemini API'
+  );
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Gemini API error (${res.status}): ${errText.slice(0, 200)}`);
-  }
-
-  const data = await res.json();
   const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
   return JSON.parse(raw);
 }

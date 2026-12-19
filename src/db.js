@@ -1,4 +1,5 @@
 const mysql = require('mysql2/promise');
+const secretbox = require('./secretbox');
 
 class TiDBStore {
   constructor() {
@@ -45,9 +46,11 @@ class TiDBStore {
           this.pool = pool;
           this.config = { host, port, user, database, ssl: useSsl };
           this.lastError = null;
+          // Transparently encrypt legacy plaintext SMTP secrets on cold start (best effort)
+          this.migrateSmtpSecrets().catch(() => { });
           return true;
         } catch {
-          await pool.end().catch(() => {});
+          await pool.end().catch(() => { });
           return await this.connect();
         }
       } catch (err) {
@@ -107,7 +110,7 @@ class TiDBStore {
       await bootstrapConn.end();
 
       if (this.pool) {
-        await this.pool.end().catch(() => {});
+        await this.pool.end().catch(() => { });
       }
 
       this.pool = mysql.createPool({
@@ -124,6 +127,7 @@ class TiDBStore {
 
       this.config = { host, port, user, database, ssl: useSsl };
       await this.initSchema();
+      await this.migrateSmtpSecrets().catch(() => { });
       this.lastError = null;
       return true;
     } catch (err) {
@@ -250,13 +254,15 @@ class TiDBStore {
     `);
 
     // Safe additive migrations for existing deployments
-    await this.pool.query("ALTER TABLE users ADD COLUMN role VARCHAR(32) NOT NULL DEFAULT 'user'").catch(() => {});
-    await this.pool.query('ALTER TABLE users ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1').catch(() => {});
+    await this.pool.query("ALTER TABLE users ADD COLUMN role VARCHAR(32) NOT NULL DEFAULT 'user'").catch(() => { });
+    await this.pool.query('ALTER TABLE users ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1').catch(() => { });
     for (const tbl of ['recipients', 'templates', 'smtp_profiles', 'jobs']) {
-      await this.pool.query(`ALTER TABLE ${tbl} ADD COLUMN user_id BIGINT NOT NULL DEFAULT 0`).catch(() => {});
+      await this.pool.query(`ALTER TABLE ${tbl} ADD COLUMN user_id BIGINT NOT NULL DEFAULT 0`).catch(() => { });
     }
-    await this.pool.query('ALTER TABLE recipients DROP INDEX uq_recipient_email').catch(() => {});
-    await this.pool.query('ALTER TABLE recipients ADD UNIQUE KEY uq_user_recipient_email (user_id, email)').catch(() => {});
+    await this.pool.query('ALTER TABLE recipients DROP INDEX uq_recipient_email').catch(() => { });
+    await this.pool.query('ALTER TABLE recipients ADD UNIQUE KEY uq_user_recipient_email (user_id, email)').catch(() => { });
+    await this.pool.query('ALTER TABLE jobs ADD INDEX idx_jobs_user_started (user_id, started_at)').catch(() => { });
+    await this.pool.query('ALTER TABLE job_logs ADD INDEX idx_job_logs_job_email (job_id, email)').catch(() => { });
 
     // Default registration_enabled setting if not yet stored
     await this.pool.query(
@@ -266,11 +272,11 @@ class TiDBStore {
     // Ensure ADMIN_EMAIL or earliest user has admin role if no admin exists yet
     const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
     if (adminEmail) {
-      await this.pool.query("UPDATE users SET role = 'admin' WHERE LOWER(email) = ?", [adminEmail]).catch(() => {});
+      await this.pool.query("UPDATE users SET role = 'admin' WHERE LOWER(email) = ?", [adminEmail]).catch(() => { });
     }
     const [admins] = await this.pool.query("SELECT id FROM users WHERE role = 'admin' LIMIT 1");
     if (!admins.length) {
-      await this.pool.query("UPDATE users SET role = 'admin' ORDER BY id ASC LIMIT 1").catch(() => {});
+      await this.pool.query("UPDATE users SET role = 'admin' ORDER BY id ASC LIMIT 1").catch(() => { });
     }
   }
 
@@ -355,7 +361,7 @@ class TiDBStore {
       let extra = {};
       try {
         if (r.extra_json) extra = JSON.parse(r.extra_json);
-      } catch (_) {}
+      } catch (_) { }
       return {
         ...extra,
         id: r.id,
@@ -437,7 +443,34 @@ class TiDBStore {
   async getSmtpProfileById(id, userId = 0) {
     const pool = this._requirePool();
     const [rows] = await pool.query('SELECT id, name, preset_id, host, port, secure, smtp_user, smtp_pass, from_name, from_email, reply_to FROM smtp_profiles WHERE id = ? AND user_id = ? LIMIT 1', [id, userId]);
-    return rows[0] || null;
+    const row = rows[0] || null;
+    if (!row) return null;
+
+    // Transparently upgrade legacy plaintext rows to AES-256-GCM on first read
+    if (row.smtp_pass && !secretbox.isEncrypted(row.smtp_pass)) {
+      const encrypted = secretbox.encryptSecret(row.smtp_pass);
+      pool.query('UPDATE smtp_profiles SET smtp_pass = ? WHERE id = ?', [encrypted, row.id]).catch(() => { });
+    }
+    row.smtp_pass = secretbox.decryptSecret(row.smtp_pass);
+    return row;
+  }
+
+  /**
+   * Batch-encrypts legacy plaintext SMTP passwords stored before envelope encryption was added.
+   */
+  async migrateSmtpSecrets() {
+    if (!this.pool) return { migrated: 0 };
+    const [rows] = await this.pool.query(
+      "SELECT id, smtp_pass FROM smtp_profiles WHERE smtp_pass IS NOT NULL AND smtp_pass <> '' AND smtp_pass NOT LIKE ?",
+      [`${secretbox.PREFIX}%`]
+    );
+    let migrated = 0;
+    for (const row of rows) {
+      const encrypted = secretbox.encryptSecret(row.smtp_pass);
+      await this.pool.query('UPDATE smtp_profiles SET smtp_pass = ? WHERE id = ?', [encrypted, row.id]);
+      migrated += 1;
+    }
+    return { migrated };
   }
 
   async saveSmtpProfile(profile, userId = 0) {
@@ -453,7 +486,7 @@ class TiDBStore {
         Number(profile.port) || 587,
         profile.secure ? 1 : 0,
         profile.smtp_user,
-        profile.smtp_pass,
+        secretbox.encryptSecret(profile.smtp_pass),
         profile.from_name || '',
         profile.from_email || '',
         profile.reply_to || ''
@@ -475,6 +508,34 @@ class TiDBStore {
        VALUES (?, ?, ?, ?, ?, ?, 0, 0, NOW())`,
       [job.id, job.userId || 0, job.status, job.dryRun ? 1 : 0, job.subject || '', job.total || 0]
     );
+  }
+
+  /**
+   * Idempotent job creation (used by serverless send-one so retries never fail on duplicate primary key).
+   */
+  async ensureJobRecord(job) {
+    if (!this.pool) return;
+    await this.pool.query(
+      `INSERT INTO jobs (id, user_id, status, dry_run, subject, total, sent, failed, started_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())
+       ON DUPLICATE KEY UPDATE total = GREATEST(total, VALUES(total)), status = IF(status = 'completed', status, VALUES(status))`,
+      [job.id, job.userId || 0, job.status || 'running', job.dryRun ? 1 : 0, job.subject || '', job.total || 0, job.sent || 0, job.failed || 0]
+    );
+  }
+
+  async hasJobLog(jobId, email) {
+    if (!this.pool || !jobId || !email) return false;
+    const [rows] = await this.pool.query(
+      "SELECT 1 FROM job_logs WHERE job_id = ? AND LOWER(email) = LOWER(?) AND status = 'sent' LIMIT 1",
+      [String(jobId), String(email)]
+    );
+    return rows.length > 0;
+  }
+
+  async countUsers() {
+    if (!this.pool) return 0;
+    const [rows] = await this.pool.query('SELECT COUNT(*) AS cnt FROM users');
+    return Number(rows[0]?.cnt || 0);
   }
 
   async updateJobRecord(job) {

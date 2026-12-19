@@ -3,8 +3,44 @@ const { createTransporter } = require('./smtp');
 const { renderTemplate, textToSimpleHtml } = require('./template');
 const db = require('./db');
 
+const AUTH_ERROR_REGEX = /auth|535|534|530|invalid login|username and password not accepted|badcredentials|EAUTH|not authenticated/i;
+const CONNECTION_ERROR_REGEX = /ECONNECTION|ETIMEDOUT|ECONNRESET|ESOCKET|connection timeout|greeting never received|socket closed|fetch failed|timeout/i;
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function createIdleJob() {
+  return {
+    id: null,
+    status: 'idle',
+    dryRun: false,
+    total: 0,
+    sent: 0,
+    failed: 0,
+    startedAt: null,
+    finishedAt: null,
+    logs: []
+  };
+}
+
+function isAuthError(err) {
+  if (!err) return false;
+  if (err.code === 'EAUTH') return true;
+  return AUTH_ERROR_REGEX.test(String(err.message || err.response || ''));
+}
+
+function isConnectionError(err) {
+  if (!err) return false;
+  if (['ECONNECTION', 'ETIMEDOUT', 'ECONNRESET', 'ESOCKET'].includes(err.code)) return true;
+  return CONNECTION_ERROR_REGEX.test(String(err.message || ''));
+}
+
+function formatFrom(account) {
+  const senderAddress = account.fromEmail || account.user;
+  return account.fromName
+    ? `"${String(account.fromName).replace(/"/g, '')}" <${senderAddress}>`
+    : senderAddress;
 }
 
 function cleanupFiles(files = []) {
@@ -17,41 +53,43 @@ function cleanupFiles(files = []) {
 
 class MailerJobManager {
   constructor() {
-    this.currentJob = {
-      id: null,
-      status: 'idle',
-      dryRun: false,
-      total: 0,
-      sent: 0,
-      failed: 0,
-      startedAt: null,
-      finishedAt: null,
-      logs: []
-    };
-    this.cancelRequested = false;
+    // One concurrent job per user (key = userId). Keeps multi-user local mode isolated.
+    this.jobs = new Map();
   }
 
-  isRunning() {
-    return this.currentJob.status === 'running';
+  _key(userId) {
+    return String(userId ?? 0);
   }
 
-  _pushLog(entry) {
-    this.currentJob.logs.push(entry);
-    if (this.currentJob.logs.length > 250) {
-      this.currentJob.logs.shift();
+  _entry(userId) {
+    return this.jobs.get(this._key(userId)) || null;
+  }
+
+  isRunning(userId = 0) {
+    const entry = this._entry(userId);
+    return Boolean(entry && entry.job.status === 'running');
+  }
+
+  _pushLog(job, entry) {
+    job.logs.push(entry);
+    if (job.logs.length > 250) {
+      job.logs.shift();
     }
   }
 
-  getStatus() {
+  getStatus(userId = 0) {
+    const entry = this._entry(userId);
+    if (!entry) return createIdleJob();
     return {
-      ...this.currentJob,
-      logs: this.currentJob.logs
+      ...entry.job,
+      logs: entry.job.logs
     };
   }
 
-  cancel() {
-    if (this.isRunning()) {
-      this.cancelRequested = true;
+  cancel(userId = 0) {
+    const entry = this._entry(userId);
+    if (entry && entry.job.status === 'running') {
+      entry.cancelRequested = true;
       return true;
     }
     return false;
@@ -61,10 +99,6 @@ class MailerJobManager {
    * Starts an asynchronous bulk email job with configurable delay and random jitter.
    */
   startJob(options) {
-    if (this.isRunning()) {
-      throw new Error('Masih ada proses pengiriman yang sedang berjalan.');
-    }
-
     const {
       userId = 0,
       smtpConfig,
@@ -84,6 +118,9 @@ class MailerJobManager {
       dryRun = false
     } = options;
 
+    if (this.isRunning(userId)) {
+      throw new Error('Masih ada proses pengiriman yang sedang berjalan untuk akun ini.');
+    }
     if (!recipients.length) {
       throw new Error('Daftar penerima kosong.');
     }
@@ -97,25 +134,32 @@ class MailerJobManager {
           replyTo
         }];
 
-    const jobId = `job_${Date.now()}`;
-    this.cancelRequested = false;
-    this.currentJob = {
-      id: jobId,
-      status: 'running',
-      dryRun: Boolean(dryRun),
-      total: recipients.length,
-      sent: 0,
-      failed: 0,
-      startedAt: new Date().toISOString(),
-      finishedAt: null,
-      logs: []
+    if (!dryRun && !effectiveSenders.some((s) => s && s.host && s.user)) {
+      throw new Error('Konfigurasi SMTP belum lengkap (host & user wajib diisi).');
+    }
+
+    const jobId = `job_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const entry = {
+      job: {
+        id: jobId,
+        status: 'running',
+        dryRun: Boolean(dryRun),
+        total: recipients.length,
+        sent: 0,
+        failed: 0,
+        startedAt: new Date().toISOString(),
+        finishedAt: null,
+        logs: []
+      },
+      cancelRequested: false
     };
+    this.jobs.set(this._key(userId), entry);
 
     // Persist initial job record to TiDB if connected
-    db.createJobRecord({ ...this.currentJob, userId, subject }).catch(() => {});
+    db.createJobRecord({ ...entry.job, userId, subject }).catch(() => {});
 
     // Run asynchronously in background
-    this._processQueue({
+    this._processQueue(entry, {
       senderAccounts: effectiveSenders,
       subject,
       body,
@@ -132,7 +176,7 @@ class MailerJobManager {
     return jobId;
   }
 
-  async _processQueue(opts) {
+  async _processQueue(entry, opts) {
     const {
       senderAccounts,
       subject,
@@ -147,40 +191,63 @@ class MailerJobManager {
       dryRun
     } = opts;
 
-    const transporters = [];
-    try {
-      if (!dryRun) {
-        for (const acc of senderAccounts) {
-          transporters.push({
-            account: acc,
-            transporter: createTransporter(acc)
-          });
-        }
-      }
+    const job = entry.job;
+    const senderSlots = senderAccounts.map((account, idx) => ({
+      idx,
+      account,
+      transporter: null,
+      disabled: false,
+      failures: 0
+    }));
 
-      const mailAttachments = attachments.map((file) => ({
-        filename: file.originalname,
-        path: file.path
-      }));
+    const closeSlot = (slot) => {
+      if (slot.transporter && typeof slot.transporter.close === 'function') {
+        try {
+          slot.transporter.close();
+        } catch (_) {}
+      }
+      slot.transporter = null;
+    };
+
+    const getTransporter = (slot) => {
+      if (!slot.transporter) {
+        slot.transporter = createTransporter(slot.account);
+      }
+      return slot.transporter;
+    };
+
+    const pickSender = (startIdx, exclude) => {
+      const count = senderSlots.length;
+      for (let step = 0; step < count; step++) {
+        const slot = senderSlots[(startIdx + step) % count];
+        if (!slot.disabled && !exclude.has(slot.idx)) return slot;
+      }
+      return null;
+    };
+
+    try {
+      const mailAttachments = attachments.map((file) => (file.buffer
+        ? { filename: file.originalname, content: file.buffer }
+        : { filename: file.originalname, path: file.path }));
 
       for (let i = 0; i < recipients.length; i++) {
-        if (this.cancelRequested) {
-          this.currentJob.status = 'cancelled';
+        if (entry.cancelRequested) {
+          job.status = 'cancelled';
           break;
         }
 
         const recipient = recipients[i];
         const renderedSubject = renderTemplate(subject, recipient);
         const renderedBody = renderTemplate(body, recipient);
-        const senderIdx = i % senderAccounts.length;
-        const activeAcc = senderAccounts[senderIdx] || {};
-        const senderLabel = activeAcc.fromEmail || activeAcc.user || `Akun #${senderIdx + 1}`;
+        const startSenderIdx = i % senderSlots.length;
+        const defaultSender = senderSlots[startSenderIdx];
 
         try {
           if (dryRun) {
             // Simulate realistic short processing time in dry-run mode
             await sleep(80);
-            this.currentJob.sent += 1;
+            job.sent += 1;
+            const senderLabel = defaultSender?.account?.fromEmail || defaultSender?.account?.user || `Akun #${startSenderIdx + 1}`;
             const logEntry = {
               index: i + 1,
               email: recipient.email,
@@ -190,65 +257,97 @@ class MailerJobManager {
               message: `[SIMULASI via ${senderLabel}] Subject: "${renderedSubject}" (${mailAttachments.length} lampiran)`,
               timestamp: new Date().toISOString()
             };
-            this._pushLog(logEntry);
-            db.appendJobLog(this.currentJob.id, logEntry).catch(() => {});
+            this._pushLog(job, logEntry);
+            db.appendJobLog(job.id, logEntry).catch(() => {});
           } else {
-            const { transporter, account } = transporters[senderIdx];
-            const senderAddress = account.fromEmail || account.user;
-            const formattedFrom = account.fromName
-              ? `"${account.fromName.replace(/"/g, '')}" <${senderAddress}>`
-              : senderAddress;
-
-            const mailOptions = {
-              from: formattedFrom,
-              to: recipient.email,
-              subject: renderedSubject,
-              attachments: mailAttachments
+            const buildMail = (slot) => {
+              const account = slot.account;
+              const mailOptions = {
+                from: formatFrom(account),
+                to: recipient.email,
+                subject: renderedSubject,
+                attachments: mailAttachments
+              };
+              if (account.replyTo) mailOptions.replyTo = account.replyTo;
+              if (isHtml) {
+                mailOptions.html = renderedBody;
+              } else {
+                mailOptions.text = renderedBody;
+                mailOptions.html = textToSimpleHtml(renderedBody);
+              }
+              return mailOptions;
             };
 
-            if (account.replyTo) {
-              mailOptions.replyTo = account.replyTo;
+            const exclude = new Set();
+            let delivered = null;
+            let lastErr = null;
+
+            for (let attempt = 0; attempt < Math.max(1, Math.min(3, senderSlots.length)); attempt++) {
+              const slot = pickSender(startSenderIdx, exclude);
+              if (!slot) break;
+              try {
+                const info = await getTransporter(slot).sendMail(buildMail(slot));
+                slot.failures = 0;
+                delivered = { slot, info };
+                break;
+              } catch (err) {
+                lastErr = err;
+                exclude.add(slot.idx);
+                closeSlot(slot);
+
+                if (isAuthError(err)) {
+                  // Credentials rejected: retire this sender for the rest of the job and fail over
+                  slot.disabled = true;
+                  continue;
+                }
+
+                slot.failures += 1;
+                if (slot.failures >= 3) slot.disabled = true;
+                if (isConnectionError(err) && attempt === 0) {
+                  await sleep(1000);
+                  continue;
+                }
+                break;
+              }
             }
 
-            if (isHtml) {
-              mailOptions.html = renderedBody;
-            } else {
-              mailOptions.text = renderedBody;
-              mailOptions.html = textToSimpleHtml(renderedBody);
+            if (!delivered) {
+              throw lastErr || new Error('Semua akun pengirim gagal atau dinonaktifkan.');
             }
 
-            const info = await transporter.sendMail(mailOptions);
-            this.currentJob.sent += 1;
+            const senderAddress = delivered.slot.account.fromEmail || delivered.slot.account.user;
+            job.sent += 1;
             const logEntry = {
               index: i + 1,
               email: recipient.email,
               nama: recipient.nama || '',
               perusahaan: recipient.perusahaan || '',
               status: 'sent',
-              message: `Terkirim via ${senderAddress} (${info.messageId || 'OK'})`,
+              message: `Terkirim via ${senderAddress} (${delivered.info?.messageId || 'OK'})`,
               timestamp: new Date().toISOString()
             };
-            this._pushLog(logEntry);
-            db.appendJobLog(this.currentJob.id, logEntry).catch(() => {});
+            this._pushLog(job, logEntry);
+            db.appendJobLog(job.id, logEntry).catch(() => {});
           }
         } catch (err) {
-          this.currentJob.failed += 1;
+          job.failed += 1;
+          const failedSender = defaultSender?.account?.fromEmail || defaultSender?.account?.user || 'SMTP';
           const logEntry = {
             index: i + 1,
             email: recipient.email,
             nama: recipient.nama || '',
             perusahaan: recipient.perusahaan || '',
             status: 'failed',
-            message: `[via ${senderLabel}] ${err.message || 'Gagal mengirim email'}`,
+            message: `[via ${failedSender}] ${err.message || 'Gagal mengirim email'}`,
             timestamp: new Date().toISOString()
           };
-          this._pushLog(logEntry);
-          db.appendJobLog(this.currentJob.id, logEntry).catch(() => {});
+          this._pushLog(job, logEntry);
+          db.appendJobLog(job.id, logEntry).catch(() => {});
         }
-        db.updateJobRecord(this.currentJob).catch(() => {});
+        db.updateJobRecord(job).catch(() => {});
 
         // Wait before next email (skip delay after last email or if cancelled)
-        if (i < recipients.length - 1 && !this.cancelRequested) {
+        if (i < recipients.length - 1 && !entry.cancelRequested) {
           const isBatchBoundary = batchSize > 0 && (i + 1) % batchSize === 0;
           const jitter = jitterSeconds > 0 ? Math.random() * jitterSeconds : 0;
           const extraBatchMs = isBatchBoundary
@@ -264,12 +363,12 @@ class MailerJobManager {
         }
       }
 
-      if (this.currentJob.status === 'running') {
-        this.currentJob.status = 'completed';
+      if (job.status === 'running') {
+        job.status = 'completed';
       }
     } catch (fatalErr) {
-      this.currentJob.status = 'error';
-      this.currentJob.logs.push({
+      job.status = 'error';
+      job.logs.push({
         index: 0,
         email: '-',
         status: 'failed',
@@ -277,13 +376,9 @@ class MailerJobManager {
         timestamp: new Date().toISOString()
       });
     } finally {
-      this.currentJob.finishedAt = new Date().toISOString();
-      db.updateJobRecord(this.currentJob).catch(() => {});
-      for (const item of transporters) {
-        if (item.transporter && typeof item.transporter.close === 'function') {
-          item.transporter.close();
-        }
-      }
+      job.finishedAt = new Date().toISOString();
+      db.updateJobRecord(job).catch(() => {});
+      for (const slot of senderSlots) closeSlot(slot);
       cleanupFiles(attachments);
     }
   }

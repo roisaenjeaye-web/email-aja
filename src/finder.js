@@ -85,6 +85,71 @@ function isValidExtractedEmail(email) {
   return !JUNK_EMAIL_PARTS.some((part) => lower.includes(part));
 }
 
+function decodeBasicHtmlEntities(text) {
+  return String(text || '')
+    .replace(/&#0*64;|&#x0*40;|&commat;/gi, '@')
+    .replace(/&#0*46;|&#x0*2e;|&period;/gi, '.')
+    .replace(/&nbsp;/gi, ' ');
+}
+
+/**
+ * Recovers emails written in human obfuscated form, e.g. "hrd [at] company [dot] com".
+ */
+function extractObfuscatedEmails(text) {
+  const out = [];
+  const re = /([a-z0-9._%+-]{2,})\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\s+at\s+)\s*([a-z0-9-]+(?:\.[a-z0-9-]+)*)\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\s+dot\s+)\s*([a-z]{2,10})/gi;
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    out.push(`${match[1]}@${match[2]}.${match[3]}`);
+  }
+  return out;
+}
+
+const CONTACT_LINK_HINT = /(contact|kontak|hubungi|career|karir|karier|recruit|rekrut|hiring|loker|lowongan|about|tentang|profil|team|partnership|partner|kemitraan|collab|media|press|pers|impressum|legal)/i;
+const SKIP_LINK_EXT = /\.(pdf|jpg|jpeg|png|gif|svg|webp|css|js|zip|rar|mp4|mp3|ico|xml|json)(\?|$)/i;
+
+/**
+ * Finds same-origin contact / career / about pages worth crawling next.
+ */
+function extractCandidateLinks(html, baseUrl, max = 4) {
+  if (!html) return [];
+  let base;
+  try {
+    base = new URL(baseUrl);
+  } catch {
+    return [];
+  }
+
+  const found = [];
+  const seen = new Set();
+  const regex = /<a\s[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let match;
+  while ((match = regex.exec(html)) !== null) {
+    const rawHref = match[1].trim();
+    if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('mailto:') || rawHref.startsWith('tel:')) continue;
+    let abs;
+    try {
+      abs = new URL(rawHref, base);
+    } catch {
+      continue;
+    }
+    if (abs.origin !== base.origin) continue;
+    if (!/^https?:$/.test(abs.protocol)) continue;
+    if (SKIP_LINK_EXT.test(abs.pathname)) continue;
+    if (abs.pathname === base.pathname && !abs.search) continue;
+
+    const label = match[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!CONTACT_LINK_HINT.test(`${abs.pathname} ${label}`)) continue;
+
+    const key = `${abs.origin}${abs.pathname}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    found.push(abs.toString());
+    if (found.length >= max) break;
+  }
+  return found;
+}
+
 function scoreEmail(email, mode = 'magang', customKeywords = null) {
   const lower = email.toLowerCase();
   const keywords = Array.isArray(customKeywords) && customKeywords.length
@@ -117,7 +182,29 @@ function extractCompanyName(html, fallbackUrl) {
   }
 }
 
-async function fetchTextWithTimeout(url, timeoutMs = 5500, maxBytes = 512 * 1024) {
+const PAGE_CACHE_TTL_MS = 5 * 60 * 1000;
+const PAGE_CACHE_MAX = 300;
+const pageCache = new Map();
+
+function cacheGet(url) {
+  const hit = pageCache.get(url);
+  if (!hit) return null;
+  if (Date.now() - hit.ts > PAGE_CACHE_TTL_MS) {
+    pageCache.delete(url);
+    return null;
+  }
+  return hit.value;
+}
+
+function cacheSet(url, value) {
+  if (!value) return;
+  if (pageCache.size >= PAGE_CACHE_MAX) {
+    pageCache.delete(pageCache.keys().next().value);
+  }
+  pageCache.set(url, { ts: Date.now(), value });
+}
+
+async function fetchTextUncached(url, timeoutMs = 5500, maxBytes = 512 * 1024) {
   try {
     const parsed = new URL(url);
     if (isPrivateOrLocalHost(parsed.hostname)) return '';
@@ -149,7 +236,7 @@ async function fetchTextWithTimeout(url, timeoutMs = 5500, maxBytes = 512 * 1024
       total += value.byteLength;
       out += decoder.decode(value, { stream: true });
       if (total >= maxBytes) {
-        await reader.cancel().catch(() => {});
+        await reader.cancel().catch(() => { });
         break;
       }
     }
@@ -159,6 +246,14 @@ async function fetchTextWithTimeout(url, timeoutMs = 5500, maxBytes = 512 * 1024
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchTextWithTimeout(url, timeoutMs = 5500, maxBytes = 512 * 1024) {
+  const cached = cacheGet(url);
+  if (cached !== null) return cached;
+  const text = await fetchTextUncached(url, timeoutMs, maxBytes);
+  if (text) cacheSet(url, text);
+  return text;
 }
 
 /**
@@ -183,39 +278,76 @@ async function searchViaSerper(query, apiKey, limit = 15) {
   }));
 }
 
-/**
- * Searches via DuckDuckGo HTML endpoint (no API key required).
- */
-async function searchViaDuckDuckGo(query) {
-  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-  const html = await fetchTextWithTimeout(url, 8000);
-  if (!html) return [];
+let lastDdgCallAt = 0;
 
+function unwrapDdgHref(href) {
+  let out = String(href || '').replace(/&amp;/g, '&');
+  if (out.includes('uddg=')) {
+    try {
+      const parsed = new URL(out.startsWith('http') ? out : `https:${out}`);
+      out = decodeURIComponent(parsed.searchParams.get('uddg') || out);
+    } catch { }
+  }
+  return out;
+}
+
+/**
+ * Generic DuckDuckGo result parser that works for both the HTML and Lite endpoints.
+ */
+function parseDdgResults(html, max = 20) {
+  if (!html) return [];
   const results = [];
-  const linkRegex = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  const seen = new Set();
+  const linkRegex = /<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let match;
-  while ((match = linkRegex.exec(html)) !== null) {
-    let href = match[1];
-    // Unwrap DuckDuckGo uddg redirect if present
-    if (href.includes('uddg=')) {
-      try {
-        const parsed = new URL(href.startsWith('http') ? href : `https:${href}`);
-        href = decodeURIComponent(parsed.searchParams.get('uddg') || href);
-      } catch {}
+  while ((match = linkRegex.exec(html)) !== null && results.length < max) {
+    const href = unwrapDdgHref(match[1]);
+    if (!/^https?:\/\//i.test(href)) continue;
+    let host = '';
+    try {
+      host = new URL(href).hostname.toLowerCase();
+    } catch {
+      continue;
     }
-    if (href.startsWith('http')) {
-      const title = match[2].replace(/<[^>]+>/g, '').trim();
-      results.push({ url: href, title });
-    }
+    if (/(^|\.)duckduckgo\.com$/.test(host)) continue;
+    if (seen.has(href)) continue;
+    seen.add(href);
+    const title = match[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    results.push({ url: href, title });
   }
   return results;
 }
 
+/**
+ * Searches via DuckDuckGo (HTML endpoint, with Lite fallback). No API key required.
+ * Requests are gently throttled to avoid rate-limit blocks.
+ */
+async function searchViaDuckDuckGo(query) {
+  const endpoints = [
+    `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
+    `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`
+  ];
+
+  for (const url of endpoints) {
+    const wait = Math.max(0, 900 - (Date.now() - lastDdgCallAt));
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastDdgCallAt = Date.now();
+
+    const html = await fetchTextWithTimeout(url, 9000);
+    const results = parseDdgResults(html);
+    if (results.length) return results;
+  }
+  return [];
+}
+
 function extractEmailsFromHtml(html, mode = 'magang', customKeywords = null) {
   if (!html) return [];
-  const decoded = html.replace(/mailto:/gi, ' ');
+  const decoded = decodeBasicHtmlEntities(html.replace(/mailto:/gi, ' '));
   const matches = decoded.match(EMAIL_EXTRACT_REGEX) || [];
-  const unique = Array.from(new Set(matches.map((e) => e.trim())));
+  const obfuscated = extractObfuscatedEmails(decoded);
+  const unique = Array.from(
+    new Set([...matches, ...obfuscated].map((e) => e.trim().replace(/^[.,;:]+|[.,;:]+$/g, '')))
+  );
   return unique
     .filter(isValidExtractedEmail)
     .sort((a, b) => scoreEmail(b, mode, customKeywords) - scoreEmail(a, mode, customKeywords));
@@ -236,27 +368,39 @@ async function crawlSiteForEmails(targetUrl, fallbackTitle = '', mode = 'magang'
   }
 
   const landingHtml = await fetchTextWithTimeout(targetUrl, 6000);
-  let emails = extractEmailsFromHtml(landingHtml, mode, customKeywords);
-  let sourceUrl = targetUrl;
+  const collected = new Map(); // lowercased email -> source URL where it was found
+  const addEmails = (list, url) => {
+    for (const email of list) {
+      const key = email.toLowerCase();
+      if (!collected.has(key)) collected.set(key, url);
+    }
+  };
+  addEmails(extractEmailsFromHtml(landingHtml, mode, customKeywords), targetUrl);
 
-  if (!emails.length) {
-    const subPaths = getModeConfig(mode).subPaths.slice(0, 3);
+  // Follow discovered contact/career/about links; fall back to mode default paths when landing has no email
+  const discovered = extractCandidateLinks(landingHtml, targetUrl, 4);
+  const defaultSubUrls = getModeConfig(mode).subPaths.slice(0, 4).map((p) => `${origin}${p}`);
+  const maxExtraPages = collected.size ? 2 : 5;
+  const extraUrls = Array.from(new Set([...discovered, ...defaultSubUrls]))
+    .filter((u) => u !== targetUrl)
+    .slice(0, maxExtraPages);
+
+  if (extraUrls.length) {
     const subResults = await Promise.all(
-      subPaths.map(async (sub) => {
-        const subUrl = `${origin}${sub}`;
+      extraUrls.map(async (subUrl) => {
         const subHtml = await fetchTextWithTimeout(subUrl, 4000);
-        const found = extractEmailsFromHtml(subHtml, mode, customKeywords);
-        return found.length ? { found, subUrl } : null;
+        return { subUrl, found: extractEmailsFromHtml(subHtml, mode, customKeywords) };
       })
     );
-    const hit = subResults.find(Boolean);
-    if (hit) {
-      emails = hit.found;
-      sourceUrl = hit.subUrl;
-    }
+    for (const r of subResults) addEmails(r.found, r.subUrl);
   }
 
-  if (!emails.length) return null;
+  if (!collected.size) return null;
+
+  const emails = Array.from(collected.keys()).sort(
+    (a, b) => scoreEmail(b, mode, customKeywords) - scoreEmail(a, mode, customKeywords)
+  );
+  const sourceUrl = collected.get(emails[0]) || targetUrl;
 
   return {
     perusahaan: extractCompanyName(landingHtml, targetUrl) || fallbackTitle,
@@ -294,7 +438,7 @@ async function findInternshipTargets({ mode = 'magang', posisi = '', lokasi = ''
         seenOrigins.add(origin);
         candidates.push(item);
       }
-    } catch {}
+    } catch { }
     if (candidates.length >= maxResults * 2) break;
   }
 
@@ -356,7 +500,7 @@ async function findUniversalTargets({
         seenOrigins.add(origin);
         candidates.push(item);
       }
-    } catch {}
+    } catch { }
     if (candidates.length >= maxResults * 2) break;
   }
 
