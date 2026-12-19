@@ -42,9 +42,19 @@ async function waitForHealth(retries = 40) {
     const up = await waitForHealth();
     if (!up) throw new Error(`Server tidak siap. Log:\n${serverLog}`);
 
-    // 1. Static page carries new UI hooks
-    const html = await (await fetch(`${BASE}/`)).text();
+    // 1. Static page carries new UI hooks + gzip & static Cache-Control headers
+    const htmlRes = await fetch(`${BASE}/`, { headers: { 'Accept-Encoding': 'gzip' } });
+    const html = await htmlRes.text();
     check('index.html berisi #authNotice & #attachmentLabel', html.includes('id="authNotice"') && html.includes('id="attachmentLabel"'));
+    check('index.html terkompresi gzip', htmlRes.headers.get('content-encoding') === 'gzip', htmlRes.headers.get('content-encoding') || 'none');
+
+    const jsRes = await fetch(`${BASE}/app.js`, { headers: { 'Accept-Encoding': 'gzip' } });
+    const jsBody = await jsRes.text();
+    check('/app.js gzip + cache max-age=300', jsRes.ok && jsBody.includes('scheduleEstimate') && jsRes.headers.get('content-encoding') === 'gzip' && jsRes.headers.get('cache-control') === 'public, max-age=300', `enc=${jsRes.headers.get('content-encoding')} cc=${jsRes.headers.get('cache-control')}`);
+
+    const swRes = await fetch(`${BASE}/sw.js`);
+    await swRes.text();
+    check('/sw.js memakai Cache-Control: no-store', swRes.headers.get('cache-control') === 'no-store', swRes.headers.get('cache-control') || 'none');
 
     // 2. Health endpoint
     const health = await (await fetch(`${BASE}/api/health`)).json();

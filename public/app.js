@@ -264,6 +264,12 @@ function schedulePreview() {
   previewTimer = setTimeout(updatePreview, 70);
 }
 
+let estimateTimer = null;
+function scheduleEstimate() {
+  if (estimateTimer) clearTimeout(estimateTimer);
+  estimateTimer = setTimeout(updateEstimate, 60);
+}
+
 function updatePreview() {
   const sample = state.recipients[0] || {
     email: 'hrd@contoh.com',
@@ -277,17 +283,23 @@ function updatePreview() {
 }
 
 function updateEstimate() {
+  const badge = el('estimateBadge');
+  if (!badge) return;
   const count = state.recipients.length;
   const delay = Number(el('delaySeconds').value) || 0;
   const jitter = Number(el('jitterSeconds').value) || 0;
+  let nextText;
   if (!count) {
-    el('estimateBadge').textContent = 'Estimasi waktu: -';
-    return;
+    nextText = 'Estimasi waktu: -';
+  } else {
+    const avgSec = (count - 1) * (delay + jitter / 2);
+    const mins = Math.floor(avgSec / 60);
+    const secs = Math.round(avgSec % 60);
+    nextText = `Estimasi waktu: ~${mins}m ${secs}d (${count} email)`;
   }
-  const avgSec = (count - 1) * (delay + jitter / 2);
-  const mins = Math.floor(avgSec / 60);
-  const secs = Math.round(avgSec % 60);
-  el('estimateBadge').textContent = `Estimasi waktu: ~${mins}m ${secs}d (${count} email)`;
+  if (badge.textContent !== nextText) {
+    badge.textContent = nextText;
+  }
 }
 
 function updateSendReadiness() {
@@ -297,7 +309,10 @@ function updateSendReadiness() {
   const fileCount = (el('attachments')?.files || []).length;
   const poolCount = state.senderPool.length;
   const senderText = poolCount > 0 ? `${poolCount} akun rotasi` : (el('smtpUser')?.value.trim() ? '1 akun' : 'belum diisi');
-  badge.textContent = `Target: ${targetCount} | Pengirim: ${senderText} | Lampiran: ${fileCount}`;
+  const nextText = `Target: ${targetCount} | Pengirim: ${senderText} | Lampiran: ${fileCount}`;
+  if (badge.textContent !== nextText) {
+    badge.textContent = nextText;
+  }
 }
 
 function renderRecipientsTable() {
@@ -925,8 +940,8 @@ el('btnDownloadSampleCsv').addEventListener('click', downloadSampleCsv);
 el('attachments').addEventListener('change', renderAttachmentsList);
 el('emailSubject').addEventListener('input', schedulePreview);
 el('emailBody').addEventListener('input', schedulePreview);
-el('delaySeconds').addEventListener('input', updateEstimate);
-el('jitterSeconds').addEventListener('input', updateEstimate);
+el('delaySeconds').addEventListener('input', scheduleEstimate);
+el('jitterSeconds').addEventListener('input', scheduleEstimate);
 el('btnSendTest').addEventListener('click', sendTestEmail);
 el('btnStartSend').addEventListener('click', startBulkJob);
 el('btnCancelSend').addEventListener('click', cancelBulkJob);

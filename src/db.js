@@ -7,6 +7,10 @@ class TiDBStore {
     this.config = null;
     this.lastError = null;
     this.connectingPromise = null;
+    this._secretsMigrated = false;
+    this._settingCache = new Map();
+    this._userCountCache = null;
+    this._smtpProfileCache = new Map();
   }
 
   isConnected() {
@@ -37,7 +41,9 @@ class TiDBStore {
           ssl: sslOption,
           waitForConnections: true,
           connectionLimit: 5,
-          connectTimeout: 15000
+          connectTimeout: 15000,
+          enableKeepAlive: true,
+          keepAliveInitialDelay: 10000
         });
 
         // Fast check: verify DB & activity_logs table exist; fall back to full bootstrap/migration if missing
@@ -122,7 +128,9 @@ class TiDBStore {
         ssl: sslOption,
         waitForConnections: true,
         connectionLimit: 5,
-        connectTimeout: 15000
+        connectTimeout: 15000,
+        enableKeepAlive: true,
+        keepAliveInitialDelay: 10000
       });
 
       this.config = { host, port, user, database, ssl: useSsl };
@@ -261,6 +269,9 @@ class TiDBStore {
     }
     await this.pool.query('ALTER TABLE recipients DROP INDEX uq_recipient_email').catch(() => { });
     await this.pool.query('ALTER TABLE recipients ADD UNIQUE KEY uq_user_recipient_email (user_id, email)').catch(() => { });
+    await this.pool.query('ALTER TABLE recipients ADD INDEX idx_recipients_user (user_id)').catch(() => { });
+    await this.pool.query('ALTER TABLE templates ADD INDEX idx_templates_user (user_id)').catch(() => { });
+    await this.pool.query('ALTER TABLE smtp_profiles ADD INDEX idx_smtp_user (user_id)').catch(() => { });
     await this.pool.query('ALTER TABLE jobs ADD INDEX idx_jobs_user_started (user_id, started_at)').catch(() => { });
     await this.pool.query('ALTER TABLE job_logs ADD INDEX idx_job_logs_job_email (job_id, email)').catch(() => { });
 
@@ -328,6 +339,7 @@ class TiDBStore {
        VALUES (?, ?, ?, 1, ?, ?, ?, ?)`,
       [cleanEmail, name, role, passwordHash, googleId, googleEmail, avatarUrl]
     );
+    this._userCountCache = null;
     return await this.findUserById(result.insertId);
   }
 
@@ -440,11 +452,29 @@ class TiDBStore {
     return rows.map((r) => ({ ...r, has_pass: true }));
   }
 
+  _invalidateSmtpCache(userId = 0) {
+    const prefix = `${userId}:`;
+    for (const key of this._smtpProfileCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this._smtpProfileCache.delete(key);
+      }
+    }
+  }
+
   async getSmtpProfileById(id, userId = 0) {
     const pool = this._requirePool();
+    const cacheKey = `${userId}:${id}`;
+    const cached = this._smtpProfileCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value ? { ...cached.value } : null;
+    }
+
     const [rows] = await pool.query('SELECT id, name, preset_id, host, port, secure, smtp_user, smtp_pass, from_name, from_email, reply_to FROM smtp_profiles WHERE id = ? AND user_id = ? LIMIT 1', [id, userId]);
     const row = rows[0] || null;
-    if (!row) return null;
+    if (!row) {
+      this._smtpProfileCache.set(cacheKey, { value: null, expiresAt: Date.now() + 60000 });
+      return null;
+    }
 
     // Transparently upgrade legacy plaintext rows to AES-256-GCM on first read
     if (row.smtp_pass && !secretbox.isEncrypted(row.smtp_pass)) {
@@ -452,6 +482,7 @@ class TiDBStore {
       pool.query('UPDATE smtp_profiles SET smtp_pass = ? WHERE id = ?', [encrypted, row.id]).catch(() => { });
     }
     row.smtp_pass = secretbox.decryptSecret(row.smtp_pass);
+    this._smtpProfileCache.set(cacheKey, { value: { ...row }, expiresAt: Date.now() + 60000 });
     return row;
   }
 
@@ -459,7 +490,7 @@ class TiDBStore {
    * Batch-encrypts legacy plaintext SMTP passwords stored before envelope encryption was added.
    */
   async migrateSmtpSecrets() {
-    if (!this.pool) return { migrated: 0 };
+    if (this._secretsMigrated || !this.pool) return { migrated: 0 };
     const [rows] = await this.pool.query(
       "SELECT id, smtp_pass FROM smtp_profiles WHERE smtp_pass IS NOT NULL AND smtp_pass <> '' AND smtp_pass NOT LIKE ?",
       [`${secretbox.PREFIX}%`]
@@ -470,6 +501,7 @@ class TiDBStore {
       await this.pool.query('UPDATE smtp_profiles SET smtp_pass = ? WHERE id = ?', [encrypted, row.id]);
       migrated += 1;
     }
+    this._secretsMigrated = true;
     return { migrated };
   }
 
@@ -492,12 +524,14 @@ class TiDBStore {
         profile.reply_to || ''
       ]
     );
+    this._invalidateSmtpCache(userId);
     return result.insertId;
   }
 
   async deleteSmtpProfile(id, userId = 0) {
     const pool = this._requirePool();
     await pool.query('DELETE FROM smtp_profiles WHERE id = ? AND user_id = ?', [id, userId]);
+    this._smtpProfileCache.delete(`${userId}:${id}`);
   }
 
   // --- Jobs & Logs ---
@@ -534,8 +568,13 @@ class TiDBStore {
 
   async countUsers() {
     if (!this.pool) return 0;
+    if (this._userCountCache && this._userCountCache.expiresAt > Date.now()) {
+      return this._userCountCache.value;
+    }
     const [rows] = await this.pool.query('SELECT COUNT(*) AS cnt FROM users');
-    return Number(rows[0]?.cnt || 0);
+    const count = Number(rows[0]?.cnt || 0);
+    this._userCountCache = { value: count, expiresAt: Date.now() + 30000 };
+    return count;
   }
 
   async updateJobRecord(job) {
@@ -589,18 +628,29 @@ class TiDBStore {
   // --- App Settings, Audit Logs & Admin Monitoring ---
   async getSetting(key, defaultValue = '') {
     if (!this.pool) return defaultValue;
+    const cached = this._settingCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.exists ? cached.value : defaultValue;
+    }
     const [rows] = await this.pool.query('SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1', [key]);
-    return rows[0] ? rows[0].setting_value : defaultValue;
+    if (rows[0]) {
+      this._settingCache.set(key, { exists: true, value: rows[0].setting_value, expiresAt: Date.now() + 30000 });
+      return rows[0].setting_value;
+    }
+    this._settingCache.set(key, { exists: false, value: '', expiresAt: Date.now() + 30000 });
+    return defaultValue;
   }
 
   async setSetting(key, value) {
     const pool = this._requirePool();
+    const strVal = String(value);
     await pool.query(
       `INSERT INTO app_settings (setting_key, setting_value)
        VALUES (?, ?)
        ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-      [key, String(value)]
+      [key, strVal]
     );
+    this._settingCache.set(key, { exists: true, value: strVal, expiresAt: Date.now() + 30000 });
   }
 
   async isRegistrationEnabled() {

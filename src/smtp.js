@@ -63,11 +63,11 @@ const SMTP_PRESETS = {
 /**
  * Creates a Nodemailer transporter from user-supplied SMTP config.
  */
-function createTransporter(config) {
+function createTransporter(config, { pooled = false } = {}) {
   const port = Number(config.port) || 587;
   const secure = Boolean(config.secure) || port === 465;
 
-  return nodemailer.createTransport({
+  const options = {
     host: String(config.host || '').trim(),
     port,
     secure,
@@ -78,7 +78,15 @@ function createTransporter(config) {
     connectionTimeout: 15000,
     greetingTimeout: 15000,
     socketTimeout: 30000
-  });
+  };
+
+  if (pooled) {
+    options.pool = true;
+    options.maxConnections = 1;
+    options.maxMessages = 100;
+  }
+
+  return nodemailer.createTransport(options);
 }
 
 /**
@@ -86,8 +94,14 @@ function createTransporter(config) {
  */
 async function verifySmtp(config) {
   const transporter = createTransporter(config);
-  await transporter.verify();
-  return true;
+  try {
+    await transporter.verify();
+    return true;
+  } finally {
+    if (typeof transporter.close === 'function') {
+      transporter.close();
+    }
+  }
 }
 
 module.exports = {

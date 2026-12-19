@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const multer = require('multer');
 const { parse } = require('csv-parse/sync');
 
@@ -119,9 +120,142 @@ function attachmentUpload(req, res, next) {
   });
 }
 
+const COMPRESSIBLE_CONTENT_RE = /^(text\/|application\/(json|javascript|manifest\+json|xml|xhtml\+xml)|image\/svg\+xml)/i;
+
+function gzipMiddleware(req, res, next) {
+  if (req.method === 'HEAD' || req.headers.range) return next();
+  const acceptEncoding = String(req.headers['accept-encoding'] || '').toLowerCase();
+  if (!acceptEncoding.includes('gzip')) return next();
+
+  const origWrite = res.write;
+  const origEnd = res.end;
+  const origWriteHead = res.writeHead;
+  let stream = null;
+  let decided = false;
+  let ending = false;
+  let backpressured = false;
+
+  function initCompression() {
+    if (decided) return;
+    decided = true;
+    const status = res.statusCode;
+    const encoding = res.getHeader('Content-Encoding');
+    const type = String(res.getHeader('Content-Type') || '');
+    const rawLen = res.getHeader('Content-Length');
+    const knownLen = rawLen !== undefined ? Number(rawLen) : NaN;
+
+    if (
+      status === 204 ||
+      status === 304 ||
+      encoding ||
+      !COMPRESSIBLE_CONTENT_RE.test(type) ||
+      (Number.isFinite(knownLen) && knownLen < 1024)
+    ) {
+      return;
+    }
+
+    res.removeHeader('Content-Length');
+    res.setHeader('Content-Encoding', 'gzip');
+    res.vary('Accept-Encoding');
+
+    stream = zlib.createGzip();
+    stream.on('data', (chunk) => {
+      if (!origWrite.call(res, chunk)) {
+        backpressured = true;
+        stream.pause();
+      }
+    });
+    stream.on('drain', () => {
+      if (!ending && !backpressured) {
+        res.emit('drain');
+      }
+    });
+    stream.on('end', () => {
+      origEnd.call(res);
+    });
+    stream.on('error', () => {
+      if (!res.writableEnded) origEnd.call(res);
+    });
+    res.on('drain', () => {
+      if (stream && backpressured) {
+        backpressured = false;
+        stream.resume();
+      }
+    });
+    res.on('close', () => {
+      if (stream && !stream.destroyed) stream.destroy();
+    });
+  }
+
+  res.writeHead = function writeHeadWrapper(...args) {
+    if (typeof args[0] === 'number') res.statusCode = args[0];
+    const statusMessage = typeof args[1] === 'string' ? args[1] : undefined;
+    const maybeHeaders = typeof args[1] === 'object' && args[1] !== null
+      ? args[1]
+      : (typeof args[2] === 'object' && args[2] !== null ? args[2] : null);
+    if (maybeHeaders) {
+      for (const [k, v] of Object.entries(maybeHeaders)) {
+        res.setHeader(k, v);
+      }
+    }
+    initCompression();
+    return statusMessage !== undefined
+      ? origWriteHead.call(res, res.statusCode, statusMessage)
+      : origWriteHead.call(res, res.statusCode);
+  };
+
+  res.write = function writeWrapper(chunk, encoding, cb) {
+    initCompression();
+    if (!stream) return origWrite.call(res, chunk, encoding, cb);
+    return stream.write(chunk, encoding, cb);
+  };
+
+  res.end = function endWrapper(chunk, encoding, cb) {
+    if (typeof chunk === 'function') {
+      cb = chunk;
+      chunk = undefined;
+      encoding = undefined;
+    } else if (typeof encoding === 'function') {
+      cb = encoding;
+      encoding = undefined;
+    }
+    if (!decided && chunk !== undefined) {
+      const byteLen = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk), encoding);
+      if (byteLen < 1024) {
+        decided = true;
+        return origEnd.call(res, chunk, encoding, cb);
+      }
+    }
+    initCompression();
+    if (!stream) return origEnd.call(res, chunk, encoding, cb);
+    ending = true;
+    if (cb) res.once('finish', cb);
+    if (chunk !== undefined) {
+      stream.end(chunk, encoding);
+    } else {
+      stream.end();
+    }
+    return res;
+  };
+
+  next();
+}
+
+app.use(gzipMiddleware);
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(path.join(__dirname, 'public'), {
+  setHeaders(res, filePath) {
+    const base = path.basename(filePath);
+    if (base === 'sw.js') {
+      res.setHeader('Cache-Control', 'no-store');
+    } else if (base === 'index.html') {
+      res.setHeader('Cache-Control', 'no-cache');
+    } else if (base === 'styles.css' || base === 'app.js' || base === 'icon.svg' || base === 'manifest.json') {
+      res.setHeader('Cache-Control', 'public, max-age=300');
+    }
+  }
+}));
 
 app.use('/api', async (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -229,8 +363,10 @@ app.post('/api/auth/check', (req, res) => {
 });
 
 app.get('/api/auth/status', async (req, res) => {
-  const registrationEnabled = await db.isRegistrationEnabled().catch(() => true);
-  const userCount = db.isConnected() ? await db.countUsers().catch(() => null) : null;
+  const [registrationEnabled, userCount] = await Promise.all([
+    db.isRegistrationEnabled().catch(() => true),
+    db.isConnected() ? db.countUsers().catch(() => null) : Promise.resolve(null)
+  ]);
   res.json({
     ok: true,
     requiresPin: Boolean((process.env.APP_PIN || '').trim()),
@@ -750,8 +886,10 @@ app.post('/api/send-one', attachmentUpload, async (req, res) => {
     if (dryRun) {
       const msg = `[SIMULASI via ${senderLabel}] Subject: "${renderedSubject}" (${files.length} lampiran)`;
       if (db.isConnected()) {
-        await db.appendJobLog(jobId, { index, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'sent', message: msg }).catch(() => { });
-        await db.updateJobRecord({ id: jobId, status: index >= total ? 'completed' : 'running', sent: sentSoFar + 1, failed: failedSoFar }).catch(() => { });
+        await Promise.all([
+          db.appendJobLog(jobId, { index, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'sent', message: msg }).catch(() => { }),
+          db.updateJobRecord({ id: jobId, status: index >= total ? 'completed' : 'running', sent: sentSoFar + 1, failed: failedSoFar }).catch(() => { })
+        ]);
       }
       return res.json({ ok: true, status: 'sent', message: msg });
     }
@@ -778,13 +916,19 @@ app.post('/api/send-one', attachmentUpload, async (req, res) => {
       mailOptions.html = textToSimpleHtml(renderedBody);
     }
 
-    const info = await transporter.sendMail(mailOptions);
-    transporter.close();
+    let info;
+    try {
+      info = await transporter.sendMail(mailOptions);
+    } finally {
+      transporter.close();
+    }
 
     const msg = `Terkirim via ${senderAddress} (${info.messageId || 'OK'})`;
     if (db.isConnected()) {
-      await db.appendJobLog(jobId, { index, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'sent', message: msg }).catch(() => { });
-      await db.updateJobRecord({ id: jobId, status: index >= total ? 'completed' : 'running', sent: sentSoFar + 1, failed: failedSoFar }).catch(() => { });
+      await Promise.all([
+        db.appendJobLog(jobId, { index, email: recipient.email, nama: recipient.nama || '', perusahaan: recipient.perusahaan || '', status: 'sent', message: msg }).catch(() => { }),
+        db.updateJobRecord({ id: jobId, status: index >= total ? 'completed' : 'running', sent: sentSoFar + 1, failed: failedSoFar }).catch(() => { })
+      ]);
     }
     res.json({ ok: true, status: 'sent', message: msg });
   } catch (err) {

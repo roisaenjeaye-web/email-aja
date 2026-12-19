@@ -57,6 +57,26 @@ class MailerJobManager {
     this.jobs = new Map();
   }
 
+  _pruneOldJobs(maxAgeMs = 60 * 60 * 1000) {
+    const now = Date.now();
+    for (const [key, entry] of this.jobs.entries()) {
+      if (!entry || !entry.job) {
+        this.jobs.delete(key);
+        continue;
+      }
+      if (entry.job.status === 'running') {
+        entry._idleSince = null;
+        continue;
+      }
+      const rawTs = entry.job.finishedAt || entry.job.startedAt;
+      const parsedTs = typeof rawTs === 'number' ? rawTs : (rawTs ? Date.parse(rawTs) : NaN);
+      const idleSince = Number.isFinite(parsedTs) ? parsedTs : (entry._idleSince || (entry._idleSince = now));
+      if (now - idleSince > maxAgeMs) {
+        this.jobs.delete(key);
+      }
+    }
+  }
+
   _key(userId) {
     return String(userId ?? 0);
   }
@@ -78,6 +98,7 @@ class MailerJobManager {
   }
 
   getStatus(userId = 0) {
+    this._pruneOldJobs();
     const entry = this._entry(userId);
     if (!entry) return createIdleJob();
     return {
@@ -211,7 +232,7 @@ class MailerJobManager {
 
     const getTransporter = (slot) => {
       if (!slot.transporter) {
-        slot.transporter = createTransporter(slot.account);
+        slot.transporter = createTransporter(slot.account, { pooled: true });
       }
       return slot.transporter;
     };

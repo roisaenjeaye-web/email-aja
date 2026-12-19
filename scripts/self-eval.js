@@ -199,6 +199,69 @@ test('parseBingResults decodes base64 ck/a links and direct URLs', () => {
     assert.strictEqual(mailerJob.getStatus(103).status, 'idle');
   });
 
+  console.log('\n[5] Performance optimizations (pooled SMTP, job pruning, TiDB cache)');
+  const { createTransporter } = require('../src/smtp');
+  const db = require('../src/db');
+
+  await testAsync('createTransporter supports pooled mode cleanly and closes', async () => {
+    const plain = createTransporter({ host: 'smtp.invalid', port: 587, user: 'u', pass: 'p' });
+    const pooled = createTransporter({ host: 'smtp.invalid', port: 587, user: 'u', pass: 'p' }, { pooled: true });
+    assert.ok(!plain.options?.pool, 'default transporter should not pool');
+    assert.strictEqual(pooled.options?.pool, true, 'pooled transporter must enable pool=true');
+    assert.strictEqual(pooled.options?.maxConnections, 1);
+    plain.close();
+    pooled.close();
+  });
+
+  await testAsync('mailerJob._pruneOldJobs removes stale finished entries only', async () => {
+    mailerJob.jobs.set('__stale_user__', {
+      job: { status: 'completed', finishedAt: new Date(Date.now() - 10_000).toISOString(), logs: [] }
+    });
+    mailerJob.jobs.set('__fresh_user__', {
+      job: { status: 'completed', finishedAt: new Date().toISOString(), logs: [] }
+    });
+    mailerJob._pruneOldJobs(1000);
+    assert.strictEqual(mailerJob.jobs.has('__stale_user__'), false);
+    assert.strictEqual(mailerJob.jobs.has('__fresh_user__'), true);
+    mailerJob.jobs.delete('__fresh_user__');
+  });
+
+  await testAsync('TiDBStore getSetting/countUsers caches reads and invalidates on write', async () => {
+    const origPool = db.pool;
+    let queries = 0;
+    db._settingCache.clear();
+    db._userCountCache = null;
+    db.pool = {
+      query: async (sql) => {
+        queries += 1;
+        if (sql.includes('app_settings') && sql.startsWith('SELECT')) {
+          return [[{ setting_value: '1' }]];
+        }
+        if (sql.includes('COUNT(*) AS cnt FROM users')) {
+          return [[{ cnt: 4 }]];
+        }
+        return [{ insertId: 1 }];
+      }
+    };
+    try {
+      assert.strictEqual(await db.getSetting('registration_enabled', '1'), '1');
+      assert.strictEqual(await db.getSetting('registration_enabled', '1'), '1');
+      assert.strictEqual(queries, 1, 'second getSetting should hit cache');
+
+      await db.setSetting('registration_enabled', '0');
+      assert.strictEqual(await db.getSetting('registration_enabled', '1'), '0', 'setSetting updates cache');
+      assert.strictEqual(queries, 2, 'getSetting after setSetting must not hit DB');
+
+      assert.strictEqual(await db.countUsers(), 4);
+      assert.strictEqual(await db.countUsers(), 4);
+      assert.strictEqual(queries, 3, 'second countUsers should hit cache');
+    } finally {
+      db._settingCache.clear();
+      db._userCountCache = null;
+      db.pool = origPool;
+    }
+  });
+
   console.log('\n=== SUMMARY ===');
   const failed = results.filter((r) => !r.ok);
   console.log(`Total: ${results.length} | Passed: ${results.length - failed.length} | Failed: ${failed.length}`);
