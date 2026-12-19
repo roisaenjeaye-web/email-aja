@@ -1,4 +1,4 @@
-const CACHE_NAME = 'email-aja-v4';
+const CACHE_NAME = 'email-aja-v5';
 const APP_SHELL = [
   '/',
   '/index.html',
