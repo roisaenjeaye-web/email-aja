@@ -497,7 +497,7 @@ th {
 
 .ai-grid {
   display: grid;
-  grid-template-columns: 1.5fr 1.5fr 120px auto;
+  grid-template-columns: 185px 1.4fr 1.2fr 105px auto;
   gap: 12px;
 }
 

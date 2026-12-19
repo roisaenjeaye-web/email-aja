@@ -924,7 +924,8 @@ async function runUniversalAiResearch() {
       body: JSON.stringify({
         prompt,
         limit: Number(el('aiLimit').value) || 10,
-        geminiApiKey: el('aiGeminiKey').value.trim(),
+        aiProvider: el('aiProvider').value,
+        aiApiKey: el('aiApiKey').value.trim(),
         serperApiKey: el('aiSerperKey').value.trim()
       })
     });
@@ -951,7 +952,7 @@ async function runUniversalAiResearch() {
       updatePreview();
     }
 
-    const aiLabel = data.usedAi ? 'AI Gemini + Web Crawler' : 'Universal Crawler';
+    const aiLabel = data.usedAi ? `AI ${data.aiProvider || 'Pintar'} + Web Crawler` : 'Universal Crawler';
     setFeedback(
       'aiFeedback',
       `Selesai (${aiLabel} via ${data.engine}): memindai ${data.scannedCount} website, ${results.length} target siap dikirim & draf email otomatis terisi!`,
@@ -1353,6 +1354,14 @@ async function initApp() {
     state.registrationEnabled = auth.registrationEnabled !== false;
     state.dbConnected = Boolean(auth.dbConnected);
     state.user = auth.user || null;
+
+    if (auth.hasServerDeepSeek) {
+      el('aiServerBadge').textContent = 'DeepSeek Aktif (Server Env)';
+      el('aiProvider').value = 'deepseek';
+    } else if (auth.hasServerGemini) {
+      el('aiServerBadge').textContent = 'Gemini Aktif (Server Env)';
+      el('aiProvider').value = 'gemini';
+    }
 
     if (auth.requiresPin) {
       let pin = sessionStorage.getItem('app_pin') || '';

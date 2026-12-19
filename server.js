@@ -173,6 +173,8 @@ app.get('/api/auth/status', async (req, res) => {
     registrationEnabled,
     googleEnabled: auth.isGoogleConfigured(),
     googleCallbackUrl: `${auth.getBaseUrl(req)}/api/auth/google/callback`,
+    hasServerDeepSeek: Boolean((process.env.DEEPSEEK_API_KEY || '').trim()),
+    hasServerGemini: Boolean((process.env.GEMINI_API_KEY || '').trim()),
     user: req.user || null
   });
 });
@@ -871,15 +873,18 @@ app.get('/api/db/jobs/:id/logs', async (req, res) => {
 
 app.post('/api/ai/research-and-draft', async (req, res) => {
   try {
-    const { prompt, limit, geminiApiKey, serperApiKey } = req.body || {};
+    const { prompt, limit, aiProvider, aiApiKey, geminiApiKey, deepseekApiKey, serperApiKey } = req.body || {};
     if (!prompt || !String(prompt).trim()) {
       return res.status(400).json({ ok: false, error: 'Masukkan instruksi atau keyword tujuan email kamu.' });
     }
 
-    const activeGeminiKey = (geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+    const aiOptions = {
+      provider: aiProvider || '',
+      apiKey: (aiApiKey || deepseekApiKey || geminiApiKey || '').trim()
+    };
     const activeSerperKey = (serperApiKey || process.env.SERPER_API_KEY || '').trim();
 
-    const plan = await planUniversalCampaign(prompt, activeGeminiKey);
+    const plan = await planUniversalCampaign(prompt, aiOptions);
     const crawlResult = await findUniversalTargets({
       queries: plan.searchQueries,
       priorityKeywords: plan.priorityKeywords,
@@ -889,12 +894,13 @@ app.post('/api/ai/research-and-draft', async (req, res) => {
       serperApiKey: activeSerperKey
     });
 
-    const enrichedResults = await enrichTargetsWithAi(prompt, crawlResult.results, activeGeminiKey);
-    audit(req, 'ai_research', `Prompt: "${String(prompt).slice(0, 120)}" -> ${enrichedResults.length} target`);
+    const enrichedResults = await enrichTargetsWithAi(prompt, crawlResult.results, aiOptions);
+    audit(req, 'ai_research', `[${plan.aiProvider || 'Standar'}] Prompt: "${String(prompt).slice(0, 100)}" -> ${enrichedResults.length} target`);
 
     res.json({
       ok: true,
       usedAi: plan.usedAi,
+      aiProvider: plan.aiProvider,
       engine: crawlResult.engine,
       queries: plan.searchQueries,
       scannedCount: crawlResult.scannedCount,

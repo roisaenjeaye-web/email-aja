@@ -1,6 +1,36 @@
 /**
- * Universal AI helper using Google Gemini API (or fallback heuristic when no API key is set).
+ * Universal AI helper supporting DeepSeek (deepseek-chat) and Google Gemini,
+ * with heuristic fallback when no API key is configured.
  */
+
+async function callDeepSeekJson(apiKey, promptText) {
+  const model = process.env.DEEPSEEK_MODEL || 'deepseek-chat';
+  const res = await fetch('https://api.deepseek.com/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${apiKey}`
+    },
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: 'system', content: 'Kamu adalah asisten riset & outreach. Balas HANYA dengan JSON valid.' },
+        { role: 'user', content: promptText }
+      ],
+      temperature: 0.4,
+      response_format: { type: 'json_object' }
+    })
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`DeepSeek API error (${res.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const data = await res.json();
+  const raw = data?.choices?.[0]?.message?.content || '{}';
+  return JSON.parse(raw);
+}
 
 async function callGeminiJson(apiKey, promptText) {
   const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
@@ -28,18 +58,49 @@ async function callGeminiJson(apiKey, promptText) {
   return JSON.parse(raw);
 }
 
+function resolveAiConfig({ provider = '', apiKey = '' } = {}) {
+  const cleanKey = String(apiKey || '').trim();
+  const envDeepSeek = (process.env.DEEPSEEK_API_KEY || '').trim();
+  const envGemini = (process.env.GEMINI_API_KEY || '').trim();
+
+  if (cleanKey) {
+    // Auto-detect provider by key prefix when user pastes a key directly
+    if (cleanKey.startsWith('sk-')) return { provider: 'deepseek', apiKey: cleanKey };
+    if (cleanKey.startsWith('AIza')) return { provider: 'gemini', apiKey: cleanKey };
+    return { provider: provider === 'gemini' ? 'gemini' : 'deepseek', apiKey: cleanKey };
+  }
+
+  if (provider === 'gemini' && envGemini) return { provider: 'gemini', apiKey: envGemini };
+  if (provider === 'deepseek' && envDeepSeek) return { provider: 'deepseek', apiKey: envDeepSeek };
+  if (envDeepSeek) return { provider: 'deepseek', apiKey: envDeepSeek };
+  if (envGemini) return { provider: 'gemini', apiKey: envGemini };
+  return { provider: '', apiKey: '' };
+}
+
+async function callAiJson(aiCfg, promptText) {
+  if (aiCfg.provider === 'deepseek') {
+    return callDeepSeekJson(aiCfg.apiKey, promptText);
+  }
+  return callGeminiJson(aiCfg.apiKey, promptText);
+}
+
 /**
  * Turns a free-form user goal into search queries, target email keywords, and a tailored email template.
  */
-async function planUniversalCampaign(userPrompt, geminiApiKey = '') {
+async function planUniversalCampaign(userPrompt, aiOptions = {}) {
   const cleanPrompt = String(userPrompt || '').trim();
   if (!cleanPrompt) {
     throw new Error('Masukkan instruksi atau keyword terlebih dahulu.');
   }
 
-  if (!geminiApiKey) {
+  const aiCfg = typeof aiOptions === 'string'
+    ? resolveAiConfig({ apiKey: aiOptions })
+    : resolveAiConfig(aiOptions);
+
+  if (!aiCfg.apiKey) {
     return {
       usedAi: false,
+      aiProvider: null,
       searchQueries: [
         `${cleanPrompt} kontak email`,
         `${cleanPrompt} contact email`
@@ -66,9 +127,10 @@ Tugasmu mengembalikan JSON valid dengan struktur persis berikut:
   "body": "Isi email dalam Bahasa Indonesia yang natural, sopan, singkat, tidak spammy, dan menggunakan placeholder {{nama}}, {{perusahaan}}, {{posisi}}, dan {{catatan}}"
 }`;
 
-  const plan = await callGeminiJson(geminiApiKey, systemPrompt);
+  const plan = await callAiJson(aiCfg, systemPrompt);
   return {
     usedAi: true,
+    aiProvider: aiCfg.provider === 'deepseek' ? 'DeepSeek' : 'Gemini',
     searchQueries: Array.isArray(plan.searchQueries) && plan.searchQueries.length
       ? plan.searchQueries.slice(0, 3)
       : [`${cleanPrompt} kontak email`],
@@ -81,10 +143,14 @@ Tugasmu mengembalikan JSON valid dengan struktur persis berikut:
 }
 
 /**
- * Uses Gemini to filter scraped targets by relevance and generate a personalized 1-sentence opener ({{catatan}}).
+ * Uses AI (DeepSeek or Gemini) to filter scraped targets by relevance and generate a personalized opener ({{catatan}}).
  */
-async function enrichTargetsWithAi(userPrompt, candidates, geminiApiKey = '') {
-  if (!geminiApiKey || !candidates.length) {
+async function enrichTargetsWithAi(userPrompt, candidates, aiOptions = {}) {
+  const aiCfg = typeof aiOptions === 'string'
+    ? resolveAiConfig({ apiKey: aiOptions })
+    : resolveAiConfig(aiOptions);
+
+  if (!aiCfg.apiKey || !candidates.length) {
     return candidates.map((c) => ({
       ...c,
       catatan: c.snippet ? `Saya melihat profil ${c.perusahaan} dan tertarik untuk menjalin komunikasi lebih lanjut.` : ''
@@ -117,7 +183,7 @@ Kembalikan JSON:
 }`;
 
   try {
-    const parsed = await callGeminiJson(geminiApiKey, prompt);
+    const parsed = await callAiJson(aiCfg, prompt);
     const items = Array.isArray(parsed.items) ? parsed.items : [];
     const byIdx = new Map(items.map((it) => [Number(it.idx), it]));
 
@@ -139,5 +205,6 @@ Kembalikan JSON:
 
 module.exports = {
   planUniversalCampaign,
-  enrichTargetsWithAi
+  enrichTargetsWithAi,
+  resolveAiConfig
 };
