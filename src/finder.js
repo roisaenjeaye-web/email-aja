@@ -3,9 +3,15 @@ const EMAIL_EXTRACT_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
 const IGNORED_DOMAINS = [
   'linkedin.com', 'jobstreet.co.id', 'jobstreet.com', 'glints.com',
   'kalibrr.com', 'indeed.com', 'glassdoor.com', 'karir.com',
+  'kitalulus.com', 'dealls.com', 'pintarnya.com', 'loker.id',
   'instagram.com', 'facebook.com', 'twitter.com', 'x.com',
   'youtube.com', 'tiktok.com', 'wikipedia.org', 'github.com',
-  'medium.com', 'duckduckgo.com', 'google.com', 'bing.com'
+  'medium.com', 'duckduckgo.com', 'google.com', 'bing.com',
+  'microsoft.com', 'whatsapp.com', 'apple.com', 'adobe.com',
+  'banpt.or.id', 'ahu.go.id', 'rumahweb.com', 'slideshare.net',
+  'scribd.com', 'academia.edu', 'blogspot.com', 'wordpress.com',
+  'kompas.com', 'detik.com', 'tribunnews.com', 'kumparan.com',
+  'idntimes.com', 'allrecipes.com', 'cookpad.com', 'resepkoki.id'
 ];
 
 const JUNK_EMAIL_PARTS = [
@@ -344,8 +350,15 @@ function parseBingResults(html, max = 20) {
 
 async function searchViaBing(query) {
   const url = `https://www.bing.com/search?q=${encodeURIComponent(query)}`;
-  const html = await fetchTextUncached(url, 5500);
-  return parseBingResults(html);
+  const html = await fetchTextUncached(url, 5000);
+  const parsed = parseBingResults(html);
+  // Filter out generic global noise when Bing serves non-regional results
+  const tokens = String(query || '').toLowerCase().split(/\s+/).filter((w) => w.length >= 4 && !['kontak', 'email', 'karir', 'perusahaan'].includes(w));
+  if (!tokens.length) return parsed;
+  return parsed.filter((item) => {
+    const hay = `${item.url} ${item.title}`.toLowerCase();
+    return hay.includes('.id') || tokens.some((t) => hay.includes(t));
+  });
 }
 
 /**
@@ -401,7 +414,7 @@ async function crawlSiteForEmails(targetUrl, fallbackTitle = '', mode = 'magang'
     return null;
   }
 
-  const landingHtml = await fetchTextWithTimeout(targetUrl, 6000);
+  const landingHtml = await fetchTextWithTimeout(targetUrl, 4500);
   const collected = new Map(); // lowercased email -> source URL where it was found
   const addEmails = (list, url) => {
     for (const email of list) {
@@ -413,8 +426,8 @@ async function crawlSiteForEmails(targetUrl, fallbackTitle = '', mode = 'magang'
 
   // Follow discovered contact/career/about links; fall back to mode default paths when landing has no email
   const discovered = extractCandidateLinks(landingHtml, targetUrl, 4);
-  const defaultSubUrls = getModeConfig(mode).subPaths.slice(0, 4).map((p) => `${origin}${p}`);
-  const maxExtraPages = collected.size ? 2 : 5;
+  const defaultSubUrls = getModeConfig(mode).subPaths.slice(0, 3).map((p) => `${origin}${p}`);
+  const maxExtraPages = collected.size ? 2 : 4;
   const extraUrls = Array.from(new Set([...discovered, ...defaultSubUrls]))
     .filter((u) => u !== targetUrl)
     .slice(0, maxExtraPages);
@@ -422,7 +435,7 @@ async function crawlSiteForEmails(targetUrl, fallbackTitle = '', mode = 'magang'
   if (extraUrls.length) {
     const subResults = await Promise.all(
       extraUrls.map(async (subUrl) => {
-        const subHtml = await fetchTextWithTimeout(subUrl, 4000);
+        const subHtml = await fetchTextWithTimeout(subUrl, 3500);
         return { subUrl, found: extractEmailsFromHtml(subHtml, mode, customKeywords) };
       })
     );
@@ -526,19 +539,31 @@ async function findUniversalTargets({
   const rawResults = [];
   let engineLabel = serperApiKey ? 'Serper (Google)' : 'DuckDuckGo (Gratis)';
 
+  // Prioritize AI-suggested verified domain candidates first when no Serper key is given
+  if (!serperApiKey && Array.isArray(suggestedWebsites) && suggestedWebsites.length) {
+    for (const siteUrl of suggestedWebsites) {
+      rawResults.push({ url: siteUrl, title: '' });
+    }
+    engineLabel = 'AI + Web Crawler';
+  }
+
   for (const q of queries.slice(0, 2)) {
     if (serperApiKey) {
       const list = await searchViaSerper(q, serperApiKey, maxResults);
       rawResults.push(...list);
-    } else {
+    } else if (rawResults.length < maxResults) {
       const free = await searchViaDuckDuckGo(q);
       rawResults.push(...free.results);
-      if (free.results.length) engineLabel = free.engine;
+      if (free.results.length) {
+        engineLabel = suggestedWebsites?.length ? `AI + ${free.engine}` : free.engine;
+      }
     }
   }
 
-  for (const siteUrl of (suggestedWebsites || [])) {
-    rawResults.push({ url: siteUrl, title: '' });
+  if (serperApiKey && Array.isArray(suggestedWebsites)) {
+    for (const siteUrl of suggestedWebsites) {
+      rawResults.push({ url: siteUrl, title: '' });
+    }
   }
 
   const seenOrigins = new Set();
@@ -556,7 +581,7 @@ async function findUniversalTargets({
   }
 
   const found = [];
-  const concurrency = 4;
+  const concurrency = 6;
   for (let i = 0; i < candidates.length && found.length < maxResults; i += concurrency) {
     const batch = candidates.slice(i, i + concurrency);
     const settled = await Promise.all(

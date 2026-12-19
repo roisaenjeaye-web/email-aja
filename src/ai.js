@@ -158,10 +158,12 @@ User ingin melakukan outreach email dengan instruksi berikut:
 
 Tugasmu mengembalikan JSON valid dengan struktur persis berikut:
 {
-  "searchQueries": ["query pencarian pendek 4-6 kata tanpa kata sambung, misal 'perusahaan it karawang kontak email'", "query alternatif ke-2"],
-  "suggestedWebsites": ["https://contoh-domain-perusahaan-asli.co.id" (opsional, maksimal 8 URL website resmi perusahaan nyata di Indonesia yang relevan untuk dicek langsung oleh crawler — JANGAN mengarang URL atau email palsu)],
-  "priorityKeywords": ["kata kunci bagian email yang paling relevan diprioritaskan, misal hrd, career, marketing, partnership, sales, info, admin"],
-  "defaultRole": "sebutan penerima default jika nama tidak diketahui, misal Tim HRD / Tim Marketing / Pemilik Usaha",
+  "searchQueries": ["query pencarian pendek 3-5 kata dalam Bahasa Indonesia, misal 'perusahaan IT Karawang kontak email'", "query alternatif ke-2"],
+  "suggestedWebsites": [
+    "WAJIB isi 10-15 URL website resmi perusahaan / instansi / startup / software house / perusahaan kawasan industri NYATA di Indonesia yang relevan dengan lokasi & bidang di atas (termasuk perusahaan manufaktur/korporasi besar di kota tersebut yang punya divisi terkait, seperti IT). Contoh format: https://nikifour.co.id — HANYA website resmi perusahaan nyata, BUKAN portal loker/sosmed/berita."
+  ],
+  "priorityKeywords": ["kata kunci bagian email yang paling relevan diprioritaskan, misal hrd, career, recruit, talent, info, contact, admin"],
+  "defaultRole": "sebutan penerima default jika nama tidak diketahui, misal Tim HRD / Tim IT / Tim Marketing",
   "topicLabel": "ringkasan singkat topik 2-5 kata",
   "subject": "Subject email profesional dengan placeholder {{perusahaan}} atau {{posisi}} jika cocok",
   "body": "Isi email dalam Bahasa Indonesia yang natural, sopan, singkat, tidak spammy, dan menggunakan placeholder {{nama}}, {{perusahaan}}, {{posisi}}, dan {{catatan}}"
@@ -175,7 +177,7 @@ Tugasmu mengembalikan JSON valid dengan struktur persis berikut:
       ? plan.searchQueries.slice(0, 3)
       : [`${distillSearchKeywords(cleanPrompt)} kontak email`],
     suggestedWebsites: Array.isArray(plan.suggestedWebsites)
-      ? plan.suggestedWebsites.filter((u) => /^https?:\/\//i.test(String(u || ''))).slice(0, 8)
+      ? plan.suggestedWebsites.filter((u) => /^https?:\/\//i.test(String(u || ''))).slice(0, 15)
       : [],
     priorityKeywords: Array.isArray(plan.priorityKeywords) ? plan.priorityKeywords : ['info', 'contact'],
     defaultRole: plan.defaultRole || 'Tim Terkait',
@@ -214,7 +216,7 @@ Berikut daftar website & email yang ditemukan:
 ${JSON.stringify(compactList)}
 
 Tugasmu:
-1. Evaluasi apakah masing-masing website relevan dengan instruksi user (buang jika itu situs berita, blog umum, portal lowongan, atau jelas tidak nyambung).
+1. Evaluasi masing-masing website: HANYA buang (relevant: false) jika situs tersebut jelas merupakan situs berita, blog artikel pengertian, portal lowongan kerja, kampus, atau situs luar negeri yang sama sekali tidak bisa dihubungi untuk tujuan user. Pertahankan perusahaan resmi yang bisa menjadi target outreach (meskipun deskripsi singkatnya belum menyebut semua syarat detail seperti SKS/magang).
 2. Rapikan nama perusahaan/instansi.
 3. Buat 1 kalimat pembuka personal ("catatan") dalam Bahasa Indonesia berdasarkan deskripsi/website mereka.
 
@@ -240,7 +242,8 @@ Kembalikan JSON:
         catatan: decision?.catatan || ''
       });
     }
-    return enriched;
+    // Never return 0 if candidates existed and AI accidentally over-filtered everything
+    return enriched.length ? enriched : candidates;
   } catch {
     return candidates;
   }

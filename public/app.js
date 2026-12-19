@@ -8,6 +8,7 @@ const state = {
   smtpProfiles: [],
   templates: [],
   currentLogs: [],
+  page: 'home',
   dbConnected: false,
   isVercel: false,
   googleEnabled: false,
@@ -56,6 +57,126 @@ function setFeedback(id, message, isError = false) {
   const node = el(id);
   node.textContent = message || '';
   node.className = 'feedback ' + (message ? (isError ? 'err' : 'ok') : '');
+}
+
+// ==================== Multi-Page Router & Sidebar Toolbar ====================
+
+const PAGES = {
+  home: 'Home',
+  search: 'Search — AI Riset & Cari Target',
+  database: 'Database TiDB',
+  smtp: 'Pengirim & Pool Rotasi',
+  recipients: 'Daftar Target',
+  composer: 'Tulis Email',
+  send: 'Kirim & Monitor',
+  history: 'Riwayat Pengiriman',
+  admin: 'Panel Admin'
+};
+
+// Kompatibilitas dengan hash lama (#sec-ai, #sec-smtp, dst)
+const PAGE_ALIASES = {
+  'sec-ai': 'search',
+  'sec-finder': 'search',
+  'sec-tidb': 'database',
+  'sec-smtp': 'smtp',
+  'sec-recipients': 'recipients',
+  'sec-composer': 'composer',
+  'sec-send': 'send',
+  'sec-history': 'history',
+  'sec-admin': 'admin'
+};
+
+function resolvePage(raw) {
+  const key = String(raw || '')
+    .replace(/^#\/?/, '')
+    .trim()
+    .toLowerCase();
+  if (!key || key === 'top') return 'home';
+  if (Object.prototype.hasOwnProperty.call(PAGES, key)) return key;
+  if (Object.prototype.hasOwnProperty.call(PAGE_ALIASES, key)) return PAGE_ALIASES[key];
+  return 'home';
+}
+
+function closeMobileSidebar() {
+  const sidebar = el('sidebar');
+  const overlay = el('sidebarOverlay');
+  if (sidebar) sidebar.classList.remove('open');
+  if (overlay) overlay.classList.remove('open');
+}
+
+function navigateTo(page, { silent = false, keepScroll = false } = {}) {
+  let target = resolvePage(page);
+  // Halaman admin hanya untuk admin (user biasa dialihkan ke Home)
+  if (target === 'admin' && state.user && state.user.role !== 'admin') target = 'home';
+  state.page = target;
+
+  document.querySelectorAll('.page').forEach((p) => {
+    p.classList.toggle('active', p.dataset.page === target);
+  });
+  document.querySelectorAll('.sb-link').forEach((a) => {
+    a.classList.toggle('active', a.dataset.page === target);
+  });
+
+  const title = PAGES[target] || 'Home';
+  if (el('pageTitle')) el('pageTitle').textContent = title;
+  document.title = `${title} — Email Aja`;
+
+  closeMobileSidebar();
+  if (!keepScroll) {
+    try {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    } catch (_) {
+      window.scrollTo(0, 0);
+    }
+  }
+
+  const nextHash = `#/${target}`;
+  if (!silent && window.location.hash !== nextHash) {
+    window.location.hash = nextHash;
+  }
+}
+
+function setSidebarCollapsed(collapsed) {
+  document.body.classList.toggle('sidebar-collapsed', collapsed);
+  try {
+    localStorage.setItem('emailaja_sidebar_collapsed_v1', collapsed ? '1' : '0');
+  } catch (_) { }
+}
+
+function initSidebar() {
+  let saved = false;
+  try {
+    saved = localStorage.getItem('emailaja_sidebar_collapsed_v1') === '1';
+  } catch (_) { }
+  setSidebarCollapsed(saved);
+
+  const toggleBtn = el('btnSidebarToggle');
+  if (toggleBtn) {
+    toggleBtn.addEventListener('click', () => {
+      setSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed'));
+    });
+  }
+
+  const hamburger = el('btnHamburger');
+  const sidebar = el('sidebar');
+  const overlay = el('sidebarOverlay');
+  if (hamburger && sidebar) {
+    hamburger.addEventListener('click', () => {
+      const isOpen = sidebar.classList.toggle('open');
+      if (overlay) overlay.classList.toggle('open', isOpen);
+    });
+  }
+  if (overlay) overlay.addEventListener('click', closeMobileSidebar);
+
+  document.querySelectorAll('.sb-link').forEach((link) => {
+    link.addEventListener('click', () => {
+      if (window.matchMedia('(max-width: 900px)').matches) closeMobileSidebar();
+    });
+  });
+
+  window.addEventListener('hashchange', () => {
+    navigateTo(window.location.hash, { silent: true });
+  });
 }
 
 function renderTemplateClient(tpl, vars = {}) {
@@ -109,6 +230,7 @@ function updateEstimate() {
 
 function renderRecipientsTable() {
   el('recipientCountBadge').textContent = `${state.recipients.length} target`;
+  if (el('homeStatTargets')) el('homeStatTargets').textContent = String(state.recipients.length);
   const wrap = el('recipientPreviewWrap');
   if (!state.recipients.length) {
     wrap.classList.add('hidden');
@@ -693,6 +815,7 @@ el('btnCancelSend').addEventListener('click', cancelBulkJob);
 
 function updateTiDbBadge(connected, host = '') {
   state.dbConnected = connected;
+  if (el('homeStatDb')) el('homeStatDb').textContent = connected ? 'Online' : 'Off';
   const badge = el('tidbStatusBadge');
   if (connected) {
     badge.textContent = `TiDB: Terhubung (${host || 'OK'})`;
@@ -942,6 +1065,7 @@ window.viewJobLogs = async function (jobId) {
       <td>${escapeHtml(l.message)}</td>
     </tr>`)
     .join('');
+  navigateTo('send');
 };
 
 el('btnConnectTiDb').addEventListener('click', connectTiDb);
@@ -1072,7 +1196,7 @@ function addFoundCompaniesToTargets() {
   }
   state.columns = ['email', 'nama', 'perusahaan', 'posisi'];
   renderRecipientsTable();
-  setFeedback('finderFeedback', `${added} perusahaan baru ditambahkan ke Daftar Target di bawah.`, false);
+  setFeedback('finderFeedback', `${added} perusahaan baru ditambahkan ke halaman Target (lihat menu Target di toolbar kiri).`, false);
 }
 
 el('btnFindCompanies').addEventListener('click', findCompaniesAuto);
@@ -1157,9 +1281,12 @@ async function runUniversalAiResearch() {
     const blockedNote = data.searchBlocked
       ? ' — Mesin pencari gratis membatasi IP cloud Vercel. Isi Serper API Key (gratis 2.500x di serper.dev) atau token DeepSeek/Gemini.'
       : '';
+    const detailInfo = data.crawledEmailsCount !== undefined
+      ? `memindai ${data.scannedCount} website (${data.crawledEmailsCount} ada email, ${results.length} lolos filter)`
+      : `memindai ${data.scannedCount} website, ${results.length} target siap dikirim`;
     setFeedback(
       'aiFeedback',
-      `Selesai (${aiLabel} via ${data.engine}): memindai ${data.scannedCount} website, ${results.length} target siap dikirim & draf email otomatis terisi!${blockedNote}`,
+      `Selesai (${aiLabel} via ${data.engine}): ${detailInfo} & draf email otomatis terisi!${blockedNote}`,
       results.length === 0
     );
   } catch (err) {
@@ -1176,6 +1303,7 @@ el('btnRunUniversalAi').addEventListener('click', runUniversalAiResearch);
 function renderSenderPool() {
   const wrap = el('senderPoolWrap');
   el('senderPoolCount').textContent = state.senderPool.length;
+  if (el('homeStatSenders')) el('homeStatSenders').textContent = String(state.senderPool.length);
   if (!state.senderPool.length) {
     wrap.classList.add('hidden');
     return;
@@ -1282,12 +1410,14 @@ function renderAuthUI() {
     bar.classList.add('hidden');
     adminSec.classList.add('hidden');
     navAdmin.classList.add('hidden');
+    document.body.classList.add('logged-out');
     if (!state.registrationEnabled) {
       setFeedback('authFeedback', 'Pendaftaran akun baru saat ini ditutup oleh Admin.', false);
     }
     return;
   }
 
+  document.body.classList.remove('logged-out');
   gate.classList.add('hidden');
   main.classList.remove('hidden');
 
@@ -1297,6 +1427,7 @@ function renderAuthUI() {
     el('adminRoleBadge').classList.toggle('hidden', !isAdmin);
     adminSec.classList.toggle('hidden', !isAdmin);
     navAdmin.classList.toggle('hidden', !isAdmin);
+    if (!isAdmin && state.page === 'admin') navigateTo('home');
 
     el('accountDisplayName').textContent = state.user.name || state.user.email;
     el('accountDisplayEmail').textContent = state.user.email;
@@ -1479,7 +1610,7 @@ el('adminJobsBody').addEventListener('click', async (e) => {
       <td>${escapeHtml(l.message)}</td>
     </tr>`)
     .join('');
-  el('sec-send').scrollIntoView({ behavior: 'smooth' });
+  navigateTo('send');
 });
 
 el('tabLogin').addEventListener('click', () => setAuthMode('login'));
@@ -1544,7 +1675,7 @@ el('btnUseGoogleSmtp').addEventListener('click', () => {
   el('smtpUser').value = state.user.google_email;
   el('fromName').value = state.user.name || '';
   setFeedback('smtpFeedback', `Email Google (${state.user.google_email}) diisi ke SMTP. Tinggal masukkan App Password Google 16 digit.`, false);
-  el('sec-smtp').scrollIntoView({ behavior: 'smooth' });
+  navigateTo('smtp');
 });
 
 el('btnUnlinkGoogle').addEventListener('click', async () => {
@@ -1648,18 +1779,10 @@ async function initApp() {
 
 initApp();
 
-// ==================== Mobile Drawer & PWA Install ====================
+// ==================== Sidebar Router Init & PWA Install ====================
 
-const hamburgerBtn = el('btnHamburger');
-const mobileDrawer = el('mobileDrawer');
-if (hamburgerBtn && mobileDrawer) {
-  hamburgerBtn.addEventListener('click', () => {
-    mobileDrawer.classList.toggle('open');
-  });
-  mobileDrawer.querySelectorAll('a').forEach((link) => {
-    link.addEventListener('click', () => mobileDrawer.classList.remove('open'));
-  });
-}
+initSidebar();
+navigateTo(window.location.hash || '#/home', { silent: true });
 
 let deferredInstallPrompt = null;
 const btnInstallPwa = el('btnInstallPwa');

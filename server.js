@@ -1028,6 +1028,7 @@ app.post('/api/ai/research-and-draft', async (req, res) => {
       engine: crawlResult.engine,
       queries: plan.searchQueries,
       scannedCount: crawlResult.scannedCount,
+      crawledEmailsCount: crawlResult.results.length,
       searchBlocked: crawlResult.searchBlocked,
       draft: {
         subject: plan.subject,
