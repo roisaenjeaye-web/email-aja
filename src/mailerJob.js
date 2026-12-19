@@ -66,6 +66,7 @@ class MailerJobManager {
     }
 
     const {
+      userId = 0,
       smtpConfig,
       senderAccounts = [],
       fromName,
@@ -111,7 +112,7 @@ class MailerJobManager {
     };
 
     // Persist initial job record to TiDB if connected
-    db.createJobRecord({ ...this.currentJob, subject }).catch(() => {});
+    db.createJobRecord({ ...this.currentJob, userId, subject }).catch(() => {});
 
     // Run asynchronously in background
     this._processQueue({

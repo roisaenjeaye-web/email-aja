@@ -10,6 +10,10 @@ const state = {
   currentLogs: [],
   dbConnected: false,
   isVercel: false,
+  googleEnabled: false,
+  googleCallbackUrl: '',
+  user: null,
+  authMode: 'login',
   clientCancel: false,
   pollTimer: null
 };
@@ -1032,11 +1036,142 @@ function loadAllTiDbProfilesToPool() {
 el('btnAddToSenderPool').addEventListener('click', addCurrentSmtpToPool);
 el('btnLoadAllSmtpToPool').addEventListener('click', loadAllTiDbProfilesToPool);
 
+// ==================== Auth, Register & Google Linking ====================
+
+function setAuthMode(mode) {
+  state.authMode = mode;
+  const isReg = mode === 'register';
+  el('tabLogin').classList.toggle('active', !isReg);
+  el('tabRegister').classList.toggle('active', isReg);
+  el('authNameGroup').classList.toggle('hidden', !isReg);
+  el('btnAuthSubmit').textContent = isReg ? 'Daftar Sekarang' : 'Masuk';
+  setFeedback('authFeedback', '');
+}
+
+function renderAuthUI() {
+  const gate = el('authGate');
+  const main = el('mainAppContent');
+  const bar = el('accountBar');
+
+  if (state.dbConnected && !state.user) {
+    gate.classList.remove('hidden');
+    main.classList.add('hidden');
+    bar.classList.add('hidden');
+    return;
+  }
+
+  gate.classList.add('hidden');
+  main.classList.remove('hidden');
+
+  if (state.user) {
+    bar.classList.remove('hidden');
+    el('accountDisplayName').textContent = state.user.name || state.user.email;
+    el('accountDisplayEmail').textContent = state.user.email;
+    const avatar = el('accountAvatar');
+    if (state.user.avatar_url) {
+      avatar.innerHTML = `<img src="${escapeHtml(state.user.avatar_url)}" alt="avatar" />`;
+    } else {
+      avatar.textContent = (state.user.name || state.user.email || 'U').charAt(0).toUpperCase();
+    }
+
+    const linked = Boolean(state.user.google_id && state.user.google_email);
+    el('googleLinkedBadge').classList.toggle('hidden', !linked);
+    el('btnUseGoogleSmtp').classList.toggle('hidden', !linked);
+    el('btnUnlinkGoogle').classList.toggle('hidden', !linked);
+    el('btnLinkGoogle').classList.toggle('hidden', linked);
+    if (linked) {
+      el('googleLinkedBadge').textContent = `Google Tertaut: ${state.user.google_email}`;
+    }
+  } else {
+    bar.classList.add('hidden');
+  }
+}
+
+el('tabLogin').addEventListener('click', () => setAuthMode('login'));
+el('tabRegister').addEventListener('click', () => setAuthMode('register'));
+
+el('authForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const endpoint = state.authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
+  const payload = {
+    email: el('authEmail').value.trim(),
+    password: el('authPassword').value
+  };
+  if (state.authMode === 'register') {
+    payload.name = el('authName').value.trim();
+  }
+
+  setFeedback('authFeedback', 'Memproses...');
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Autentikasi gagal');
+    state.user = data.user;
+    renderAuthUI();
+    await loadTiDbStatus();
+  } catch (err) {
+    setFeedback('authFeedback', err.message, true);
+  }
+});
+
+function startGoogleOAuth(mode = 'login') {
+  if (!state.googleEnabled) {
+    const cb = state.googleCallbackUrl || `${window.location.origin}/api/auth/google/callback`;
+    const msg = `Google OAuth belum dikonfigurasi. Tambahkan GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET di Vercel Env Variables dengan Authorized Redirect URI: ${cb}`;
+    if (mode === 'link') {
+      alert(msg);
+    } else {
+      setFeedback('authFeedback', msg, true);
+    }
+    return;
+  }
+  window.location.href = `/api/auth/google?mode=${mode}`;
+}
+
+el('btnGoogleLogin').addEventListener('click', () => startGoogleOAuth('login'));
+el('btnLinkGoogle').addEventListener('click', () => startGoogleOAuth('link'));
+
+el('btnUseGoogleSmtp').addEventListener('click', () => {
+  if (!state.user?.google_email) return;
+  el('presetSelect').value = 'gmail';
+  applyPreset('gmail');
+  el('smtpUser').value = state.user.google_email;
+  el('fromName').value = state.user.name || '';
+  setFeedback('smtpFeedback', `Email Google (${state.user.google_email}) diisi ke SMTP. Tinggal masukkan App Password Google 16 digit.`, false);
+  el('sec-smtp').scrollIntoView({ behavior: 'smooth' });
+});
+
+el('btnUnlinkGoogle').addEventListener('click', async () => {
+  const res = await fetch('/api/auth/google/unlink', { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok || !data.ok) return alert(data.error || 'Gagal memutus tautan Google');
+  state.user = data.user;
+  renderAuthUI();
+});
+
+el('btnLogout').addEventListener('click', async () => {
+  await fetch('/api/auth/logout', { method: 'POST' });
+  state.user = null;
+  state.smtpProfiles = [];
+  state.templates = [];
+  state.senderPool = [];
+  renderAuthUI();
+});
+
 async function initApp() {
   try {
     const res = await fetch('/api/auth/status');
     const auth = await res.json();
     state.isVercel = Boolean(auth.isVercel);
+    state.googleEnabled = Boolean(auth.googleEnabled);
+    state.googleCallbackUrl = auth.googleCallbackUrl || '';
+    state.dbConnected = Boolean(auth.dbConnected);
+    state.user = auth.user || null;
+
     if (auth.requiresPin) {
       let pin = sessionStorage.getItem('app_pin') || '';
       while (true) {
@@ -1056,10 +1191,26 @@ async function initApp() {
         alert('PIN salah. Coba lagi.');
       }
     }
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('authError')) {
+      const code = params.get('authError');
+      if (code === 'google_not_configured') {
+        setFeedback('authFeedback', `Google OAuth belum aktif. Isi GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET di Vercel (Redirect URI: ${state.googleCallbackUrl}).`, true);
+      } else {
+        setFeedback('authFeedback', `Login Google gagal: ${code}`, true);
+      }
+      window.history.replaceState({}, '', '/');
+    } else if (params.get('googleLinked')) {
+      window.history.replaceState({}, '', '/');
+    }
   } catch (_) {}
 
+  renderAuthUI();
   await loadPresets();
-  await loadTiDbStatus();
+  if (!state.dbConnected || state.user) {
+    await loadTiDbStatus();
+  }
   updatePreview();
 }
 

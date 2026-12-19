@@ -62,14 +62,76 @@
   </div>
 
   <div class="app-shell" id="top">
-    <header class="hero-strip">
-      <div>
-        <h1>Outreach Otomatis <span>Tanpa Batas</span></h1>
-        <p class="subtitle">Riset target pakai AI, rotasi multi-akun pengirim, database TiDB, dan siap di-install di HP maupun Desktop.</p>
+    <!-- AUTH GATE (SHOWN WHEN NOT LOGGED IN) -->
+    <section id="authGate" class="card auth-gate hidden">
+      <div class="card-header" style="margin-bottom: 12px;">
+        <h2>Masuk ke Email Aja</h2>
+        <span class="chip">Akun &amp; Sinkron TiDB</span>
       </div>
-    </header>
 
-    <main class="grid-layout">
+      <div class="auth-tabs">
+        <button type="button" id="tabLogin" class="auth-tab active">Masuk</button>
+        <button type="button" id="tabRegister" class="auth-tab">Daftar Baru</button>
+      </div>
+
+      <form id="authForm">
+        <div id="authNameGroup" class="form-group hidden">
+          <label for="authName">Nama Lengkap</label>
+          <input type="text" id="authName" placeholder="Budi Santoso" />
+        </div>
+        <div class="form-group">
+          <label for="authEmail">Email</label>
+          <input type="email" id="authEmail" placeholder="kamu@gmail.com" required />
+        </div>
+        <div class="form-group">
+          <label for="authPassword">Password</label>
+          <input type="password" id="authPassword" placeholder="Minimal 6 karakter" required />
+        </div>
+        <button type="submit" id="btnAuthSubmit" class="btn btn-primary" style="width: 100%;">Masuk</button>
+      </form>
+
+      <div class="divider-or">atau</div>
+
+      <button type="button" id="btnGoogleLogin" class="btn btn-google">
+        <svg width="18" height="18" viewBox="0 0 24 24">
+          <path fill="#EA4335" d="M12 5c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 1.09 14.97 0 12 0 7.31 0 3.26 2.69 1.29 6.61l3.67 2.85C5.83 6.83 8.66 5 12 5z"/>
+          <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.52-1.14 2.8-2.4 3.66l3.71 2.88c2.17-2 3.71-4.95 3.71-8.78z"/>
+          <path fill="#FBBC05" d="M4.96 14.54c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09L1.29 7.51C.47 9.15 0 11 0 12.95s.47 3.8 1.29 5.44l3.67-2.85z"/>
+          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.71-2.88c-1.08.72-2.45 1.16-4.22 1.16-3.34 0-6.17-2.24-7.04-5.27l-3.67 2.85C3.26 21.31 7.31 24 12 24z"/>
+        </svg>
+        Lanjutkan dengan Google
+      </button>
+
+      <div id="authFeedback" class="feedback"></div>
+    </section>
+
+    <!-- MAIN DASHBOARD (SHOWN WHEN LOGGED IN OR LOCAL NO-DB) -->
+    <div id="mainAppContent">
+      <div id="accountBar" class="account-bar hidden">
+        <div class="account-meta">
+          <div id="accountAvatar" class="account-avatar">U</div>
+          <div>
+            <div style="font-weight:700;" id="accountDisplayName">User</div>
+            <div class="muted" style="font-size:0.82rem;" id="accountDisplayEmail">-</div>
+          </div>
+          <span id="googleLinkedBadge" class="badge hidden">Google Tertaut</span>
+        </div>
+        <div class="inline-actions">
+          <button type="button" id="btnUseGoogleSmtp" class="btn btn-ghost hidden">Pakai Gmail Tertaut di SMTP</button>
+          <button type="button" id="btnLinkGoogle" class="btn btn-secondary">Tautkan Akun Google</button>
+          <button type="button" id="btnUnlinkGoogle" class="btn btn-ghost hidden">Putus Tautan Google</button>
+          <button type="button" id="btnLogout" class="btn btn-ghost">Keluar</button>
+        </div>
+      </div>
+
+      <header class="hero-strip">
+        <div>
+          <h1>Outreach Otomatis <span>Tanpa Batas</span></h1>
+          <p class="subtitle">Riset target pakai AI, rotasi multi-akun pengirim, database TiDB, dan siap di-install di HP maupun Desktop.</p>
+        </div>
+      </header>
+
+      <main class="grid-layout">
       <!-- UNIVERSAL AI ASSISTANT -->
       <section class="card card-full card-ai" id="sec-ai">
         <div class="card-header">
@@ -517,6 +579,7 @@ Hormat saya,
         </div>
       </section>
     </main>
+    </div>
   </div>
 
   <script src="app.js"></script>

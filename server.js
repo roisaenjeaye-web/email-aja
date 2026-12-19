@@ -9,6 +9,7 @@ const { SMTP_PRESETS, verifySmtp, createTransporter } = require('./src/smtp');
 const { renderTemplate, textToSimpleHtml } = require('./src/template');
 const mailerJob = require('./src/mailerJob');
 const db = require('./src/db');
+const auth = require('./src/auth');
 const { findInternshipTargets, findUniversalTargets } = require('./src/finder');
 const { planUniversalCampaign, enrichTargetsWithAi } = require('./src/ai');
 
@@ -76,27 +77,48 @@ function cleanupUploadedFiles(files = []) {
   }
 }
 
-app.disable('x-powered-by');
-app.use((_, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Referrer-Policy', 'no-referrer');
-  next();
-});
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 app.use('/api', async (req, res, next) => {
   const requiredPin = (process.env.APP_PIN || '').trim();
-  if (requiredPin && req.path !== '/health' && req.path !== '/auth/check' && req.path !== '/auth/status') {
+  const publicPinPaths = ['/health', '/auth/check', '/auth/status', '/auth/google', '/auth/google/callback'];
+  if (requiredPin && !publicPinPaths.includes(req.path)) {
     const provided = String(req.headers['x-app-pin'] || req.query.pin || '').trim();
     if (provided !== requiredPin) {
       return res.status(401).json({ ok: false, requiresPin: true, error: 'PIN akses salah atau belum dimasukkan.' });
     }
   }
-  if (req.path !== '/db/connect' && req.path !== '/auth/check' && req.path !== '/auth/status') {
+  if (req.path !== '/db/connect' && req.path !== '/auth/check') {
     await db.ensureConnected().catch(() => {});
+  }
+
+  // Attach authenticated user from signed session cookie if DB is connected
+  req.user = null;
+  if (db.isConnected()) {
+    const session = auth.getSessionFromRequest(req);
+    if (session && session.uid) {
+      req.user = await db.findUserById(session.uid).catch(() => null);
+    }
+  }
+
+  // Protect application API endpoints when TiDB is connected
+  const openPaths = [
+    '/health',
+    '/presets',
+    '/auth/status',
+    '/auth/check',
+    '/auth/login',
+    '/auth/register',
+    '/auth/logout',
+    '/auth/google',
+    '/auth/google/callback',
+    '/db/status',
+    '/db/connect'
+  ];
+  if (db.isConnected() && !openPaths.includes(req.path) && !req.user) {
+    return res.status(401).json({ ok: false, requiresAuth: true, error: 'Silakan login atau daftar terlebih dahulu.' });
   }
   next();
 });
@@ -113,29 +135,173 @@ app.post('/api/auth/check', (req, res) => {
   return res.status(401).json({ ok: false, requiresPin: true, authorized: false, isVercel: IS_VERCEL, error: 'PIN akses salah.' });
 });
 
-app.get('/api/auth/status', (_, res) => {
+app.get('/api/auth/status', (req, res) => {
   res.json({
     ok: true,
     requiresPin: Boolean((process.env.APP_PIN || '').trim()),
-    isVercel: IS_VERCEL
+    isVercel: IS_VERCEL,
+    dbConnected: db.isConnected(),
+    googleEnabled: auth.isGoogleConfigured(),
+    googleCallbackUrl: `${auth.getBaseUrl(req)}/api/auth/google/callback`,
+    user: req.user || null
   });
 });
 
-// Clean up any stale temporary uploads older than 1 hour on startup
-try {
-  const oneHourAgo = Date.now() - 3600 * 1000;
-  for (const fname of fs.readdirSync(uploadDir)) {
-    const fpath = path.join(uploadDir, fname);
-    const stat = fs.statSync(fpath);
-    if (stat.isFile() && stat.mtimeMs < oneHourAgo) {
-      fs.unlinkSync(fpath);
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    if (!db.isConnected()) {
+      return res.status(400).json({ ok: false, error: 'Database TiDB belum terhubung.' });
     }
-  }
-} catch (_) {}
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const name = String(req.body?.name || '').trim();
+    const password = String(req.body?.password || '');
 
-async function resolveSmtpAccount(acc = {}) {
+    if (!EMAIL_REGEX.test(email)) {
+      return res.status(400).json({ ok: false, error: 'Format email tidak valid.' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ ok: false, error: 'Password minimal 6 karakter.' });
+    }
+
+    const existing = await db.findUserByEmail(email);
+    if (existing) {
+      return res.status(400).json({ ok: false, error: 'Email sudah terdaftar. Silakan login.' });
+    }
+
+    const passwordHash = auth.hashPassword(password);
+    const user = await db.createUser({
+      email,
+      name: name || email.split('@')[0],
+      passwordHash
+    });
+    auth.setSessionCookie(req, res, user);
+    res.json({ ok: true, user });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message || 'Gagal mendaftar.' });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    if (!db.isConnected()) {
+      return res.status(400).json({ ok: false, error: 'Database TiDB belum terhubung.' });
+    }
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+
+    const userRow = await db.findUserByEmail(email);
+    if (!userRow) {
+      return res.status(401).json({ ok: false, error: 'Email atau password salah.' });
+    }
+    if (!userRow.password_hash) {
+      return res.status(401).json({ ok: false, error: 'Akun ini terdaftar lewat Google. Silakan klik Masuk dengan Google.' });
+    }
+    if (!auth.verifyPassword(password, userRow.password_hash)) {
+      return res.status(401).json({ ok: false, error: 'Email atau password salah.' });
+    }
+
+    const user = await db.findUserById(userRow.id);
+    auth.setSessionCookie(req, res, user);
+    res.json({ ok: true, user });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message || 'Gagal login.' });
+  }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  auth.clearSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
+app.get('/api/auth/google', (req, res) => {
+  if (!auth.isGoogleConfigured()) {
+    return res.redirect('/?authError=google_not_configured');
+  }
+  const mode = req.query.mode === 'link' ? 'link' : 'login';
+  if (mode === 'link' && !req.user) {
+    return res.redirect('/?authError=login_required_for_link');
+  }
+  const url = auth.buildGoogleAuthUrl({
+    baseUrl: auth.getBaseUrl(req),
+    mode,
+    userId: req.user ? req.user.id : null
+  });
+  res.redirect(url);
+});
+
+app.get('/api/auth/google/callback', async (req, res) => {
+  try {
+    if (!db.isConnected()) {
+      return res.redirect('/?authError=db_not_connected');
+    }
+    const { code, state, error } = req.query;
+    if (error || !code || !state) {
+      return res.redirect('/?authError=google_cancelled');
+    }
+
+    const parsedState = auth.verifyToken(String(state));
+    if (!parsedState) {
+      return res.redirect('/?authError=invalid_oauth_state');
+    }
+
+    const redirectUri = `${auth.getBaseUrl(req)}/api/auth/google/callback`;
+    const gUser = await auth.exchangeGoogleCode({ code: String(code), redirectUri });
+
+    if (parsedState.mode === 'link' && parsedState.userId) {
+      const owner = await db.findUserByGoogleId(gUser.googleId);
+      if (owner && Number(owner.id) !== Number(parsedState.userId)) {
+        return res.redirect('/?authError=google_already_linked');
+      }
+      const linked = await db.linkGoogleToUser(parsedState.userId, {
+        googleId: gUser.googleId,
+        googleEmail: gUser.email,
+        avatarUrl: gUser.avatarUrl
+      });
+      auth.setSessionCookie(req, res, linked);
+      return res.redirect('/?googleLinked=1');
+    }
+
+    // Login or auto-register via Google
+    let user = await db.findUserByGoogleId(gUser.googleId);
+    if (!user) {
+      const byEmail = await db.findUserByEmail(gUser.email);
+      if (byEmail) {
+        user = await db.linkGoogleToUser(byEmail.id, {
+          googleId: gUser.googleId,
+          googleEmail: gUser.email,
+          avatarUrl: gUser.avatarUrl
+        });
+      } else {
+        user = await db.createUser({
+          email: gUser.email,
+          name: gUser.name,
+          passwordHash: null,
+          googleId: gUser.googleId,
+          googleEmail: gUser.email,
+          avatarUrl: gUser.avatarUrl
+        });
+      }
+    }
+    auth.setSessionCookie(req, res, user);
+    res.redirect('/');
+  } catch (err) {
+    res.redirect(`/?authError=${encodeURIComponent(err.message || 'google_failed')}`);
+  }
+});
+
+app.post('/api/auth/google/unlink', async (req, res) => {
+  try {
+    if (!req.user) return res.status(401).json({ ok: false, error: 'Belum login.' });
+    const updated = await db.unlinkGoogleFromUser(req.user.id);
+    res.json({ ok: true, user: updated });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+async function resolveSmtpAccount(acc = {}, userId = 0) {
   if (acc && acc.profileId && db.isConnected()) {
-    const row = await db.getSmtpProfileById(acc.profileId);
+    const row = await db.getSmtpProfileById(acc.profileId, userId);
     if (row) {
       return {
         host: row.host,
@@ -253,7 +419,7 @@ app.get('/api/presets', (_, res) => {
 
 app.post('/api/verify-smtp', async (req, res) => {
   try {
-    const smtpConfig = await resolveSmtpAccount(req.body);
+    const smtpConfig = await resolveSmtpAccount(req.body, req.user?.id || 0);
     if (!smtpConfig || !smtpConfig.host || !smtpConfig.user || !smtpConfig.pass) {
       return res.status(400).json({ ok: false, error: 'Host, User, dan Password SMTP wajib diisi.' });
     }
@@ -284,7 +450,7 @@ app.post('/api/send-test', upload.array('attachments', 10), async (req, res) => 
   const files = req.files || [];
   try {
     const rawSmtp = JSON.parse(req.body.smtpConfig || '{}');
-    const smtpConfig = await resolveSmtpAccount(rawSmtp);
+    const smtpConfig = await resolveSmtpAccount(rawSmtp, req.user?.id || 0);
     const sampleRecipient = JSON.parse(req.body.sampleRecipient || '{}');
     const { testEmail, fromName, fromEmail, replyTo, subject, body, isHtml } = req.body;
 
@@ -332,8 +498,9 @@ app.post('/api/send-one', upload.array('attachments', 10), async (req, res) => {
   const files = req.files || [];
   try {
     const bodyData = req.body || {};
+    const uid = req.user?.id || 0;
     const rawAcc = typeof bodyData.account === 'string' ? JSON.parse(bodyData.account || '{}') : (bodyData.account || {});
-    const account = await resolveSmtpAccount(rawAcc);
+    const account = await resolveSmtpAccount(rawAcc, uid);
     const recipient = typeof bodyData.recipient === 'string' ? JSON.parse(bodyData.recipient || '{}') : (bodyData.recipient || {});
     const dryRun = bodyData.dryRun === 'true' || bodyData.dryRun === true;
     const isHtml = bodyData.isHtml === 'true' || bodyData.isHtml === true;
@@ -348,7 +515,7 @@ app.post('/api/send-one', upload.array('attachments', 10), async (req, res) => {
     }
 
     if (db.isConnected() && index === 1) {
-      await db.createJobRecord({ id: jobId, status: 'running', dryRun, subject: bodyData.subject || '', total }).catch(() => {});
+      await db.createJobRecord({ id: jobId, userId: uid, status: 'running', dryRun, subject: bodyData.subject || '', total }).catch(() => {});
     }
 
     const renderedSubject = renderTemplate(bodyData.subject || '', recipient);
@@ -406,10 +573,11 @@ app.post('/api/start-job', upload.array('attachments', 10), async (req, res) => 
   const files = req.files || [];
   try {
     const bodyData = req.body || {};
+    const uid = req.user?.id || 0;
     const rawSmtp = typeof bodyData.smtpConfig === 'string' ? JSON.parse(bodyData.smtpConfig || '{}') : (bodyData.smtpConfig || {});
-    const smtpConfig = await resolveSmtpAccount(rawSmtp);
+    const smtpConfig = await resolveSmtpAccount(rawSmtp, uid);
     const rawAccounts = typeof bodyData.senderAccounts === 'string' ? JSON.parse(bodyData.senderAccounts || '[]') : (bodyData.senderAccounts || []);
-    const senderAccounts = await Promise.all((Array.isArray(rawAccounts) ? rawAccounts : []).map(resolveSmtpAccount));
+    const senderAccounts = await Promise.all((Array.isArray(rawAccounts) ? rawAccounts : []).map((a) => resolveSmtpAccount(a, uid)));
     let recipients = typeof bodyData.recipients === 'string' ? JSON.parse(bodyData.recipients || '[]') : (bodyData.recipients || []);
     const dryRun = bodyData.dryRun === 'true' || bodyData.dryRun === true;
     const skipPreviouslySent = bodyData.skipPreviouslySent === 'true' || bodyData.skipPreviouslySent === true;
@@ -427,7 +595,7 @@ app.post('/api/start-job', upload.array('attachments', 10), async (req, res) => 
 
     let skippedCount = 0;
     if (skipPreviouslySent && db.isConnected()) {
-      const sentSet = await db.getPreviouslySentEmails();
+      const sentSet = await db.getPreviouslySentEmails(uid);
       const filtered = recipients.filter((r) => !sentSet.has(String(r.email || '').trim().toLowerCase()));
       skippedCount = recipients.length - filtered.length;
       recipients = filtered;
@@ -437,6 +605,7 @@ app.post('/api/start-job', upload.array('attachments', 10), async (req, res) => 
     }
 
     const jobId = mailerJob.startJob({
+      userId: uid,
       smtpConfig,
       senderAccounts,
       fromName: bodyData.fromName || '',
@@ -519,9 +688,9 @@ app.post('/api/db/connect', async (req, res) => {
   }
 });
 
-app.get('/api/db/recipients', async (_, res) => {
+app.get('/api/db/recipients', async (req, res) => {
   try {
-    const recipients = await db.listRecipients();
+    const recipients = await db.listRecipients(req.user?.id || 0);
     res.json({ ok: true, recipients });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -531,7 +700,7 @@ app.get('/api/db/recipients', async (_, res) => {
 app.post('/api/db/recipients', async (req, res) => {
   try {
     const list = req.body?.recipients || [];
-    const saved = await db.upsertRecipients(list);
+    const saved = await db.upsertRecipients(list, req.user?.id || 0);
     res.json({ ok: true, saved });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -540,25 +709,25 @@ app.post('/api/db/recipients', async (req, res) => {
 
 app.delete('/api/db/recipients/:id', async (req, res) => {
   try {
-    await db.deleteRecipient(req.params.id);
+    await db.deleteRecipient(req.params.id, req.user?.id || 0);
     res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
 });
 
-app.delete('/api/db/recipients', async (_, res) => {
+app.delete('/api/db/recipients', async (req, res) => {
   try {
-    await db.clearRecipients();
+    await db.clearRecipients(req.user?.id || 0);
     res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
 });
 
-app.get('/api/db/templates', async (_, res) => {
+app.get('/api/db/templates', async (req, res) => {
   try {
-    const templates = await db.listTemplates();
+    const templates = await db.listTemplates(req.user?.id || 0);
     res.json({ ok: true, templates });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -571,7 +740,7 @@ app.post('/api/db/templates', async (req, res) => {
     if (!name || !subject || !body) {
       return res.status(400).json({ ok: false, error: 'Nama template, subject, dan isi email wajib diisi.' });
     }
-    const id = await db.saveTemplate({ name, subject, body, is_html });
+    const id = await db.saveTemplate({ name, subject, body, is_html }, req.user?.id || 0);
     res.json({ ok: true, id });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -580,16 +749,16 @@ app.post('/api/db/templates', async (req, res) => {
 
 app.delete('/api/db/templates/:id', async (req, res) => {
   try {
-    await db.deleteTemplate(req.params.id);
+    await db.deleteTemplate(req.params.id, req.user?.id || 0);
     res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
 });
 
-app.get('/api/db/smtp-profiles', async (_, res) => {
+app.get('/api/db/smtp-profiles', async (req, res) => {
   try {
-    const profiles = await db.listSmtpProfiles();
+    const profiles = await db.listSmtpProfiles(req.user?.id || 0);
     res.json({ ok: true, profiles });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -602,7 +771,7 @@ app.post('/api/db/smtp-profiles', async (req, res) => {
     if (!profile.name || !profile.host || !profile.smtp_user || !profile.smtp_pass) {
       return res.status(400).json({ ok: false, error: 'Nama profil, host, user, dan password SMTP wajib diisi.' });
     }
-    const id = await db.saveSmtpProfile(profile);
+    const id = await db.saveSmtpProfile(profile, req.user?.id || 0);
     res.json({ ok: true, id });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -611,16 +780,16 @@ app.post('/api/db/smtp-profiles', async (req, res) => {
 
 app.delete('/api/db/smtp-profiles/:id', async (req, res) => {
   try {
-    await db.deleteSmtpProfile(req.params.id);
+    await db.deleteSmtpProfile(req.params.id, req.user?.id || 0);
     res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
 });
 
-app.get('/api/db/jobs', async (_, res) => {
+app.get('/api/db/jobs', async (req, res) => {
   try {
-    const jobs = await db.listJobs();
+    const jobs = await db.listJobs(req.user?.id || 0);
     res.json({ ok: true, jobs });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -629,7 +798,7 @@ app.get('/api/db/jobs', async (_, res) => {
 
 app.get('/api/db/jobs/:id/logs', async (req, res) => {
   try {
-    const logs = await db.getJobLogs(req.params.id);
+    const logs = await db.getJobLogs(req.params.id, req.user?.id || 0);
     res.json({ ok: true, logs });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
