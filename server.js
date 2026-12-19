@@ -1010,6 +1010,7 @@ app.post('/api/ai/research-and-draft', async (req, res) => {
     const plan = await planUniversalCampaign(prompt, aiOptions);
     const crawlResult = await findUniversalTargets({
       queries: plan.searchQueries,
+      suggestedWebsites: plan.suggestedWebsites,
       priorityKeywords: plan.priorityKeywords,
       defaultRole: plan.defaultRole,
       topicLabel: plan.topicLabel,
@@ -1027,6 +1028,7 @@ app.post('/api/ai/research-and-draft', async (req, res) => {
       engine: crawlResult.engine,
       queries: plan.searchQueries,
       scannedCount: crawlResult.scannedCount,
+      searchBlocked: crawlResult.searchBlocked,
       draft: {
         subject: plan.subject,
         body: plan.body

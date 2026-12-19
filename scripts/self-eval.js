@@ -6,7 +6,8 @@ const assert = require('assert');
 
 const secretbox = require('../src/secretbox');
 const { renderTemplate, textToSimpleHtml } = require('../src/template');
-const { extractEmailsFromHtml } = require('../src/finder');
+const { extractEmailsFromHtml, parseBingResults } = require('../src/finder');
+const { distillSearchKeywords } = require('../src/ai');
 const mailerJob = require('../src/mailerJob');
 
 const results = [];
@@ -119,6 +120,20 @@ test('hrd/career emails ranked above generic emails for magang mode', () => {
 test('deduplicates emails found in multiple formats', () => {
   const emails = extractEmailsFromHtml('HRD@A.com hrd@a.com <a href="mailto:hrd@a.com">x</a>', 'magang');
   assert.strictEqual(emails.filter((e) => e === 'hrd@a.com').length, 1);
+});
+
+test('distillSearchKeywords strips Indonesian filler words', () => {
+  const core = distillSearchKeywords('cari perusahaan yang bisa magang it di karawang yang bisa conversi sks');
+  assert.strictEqual(core, 'perusahaan magang it karawang');
+});
+
+test('parseBingResults decodes base64 ck/a links and direct URLs', () => {
+  const encoded = 'a1' + Buffer.from('https://nikifour.co.id/kontak', 'utf8').toString('base64');
+  const html = `<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&amp;u=${encoded}">PT Niki Four</a></h2></li>`;
+  const parsed = parseBingResults(html);
+  assert.strictEqual(parsed.length, 1);
+  assert.strictEqual(parsed[0].url, 'https://nikifour.co.id/kontak');
+  assert.strictEqual(parsed[0].title, 'PT Niki Four');
 });
 
 (async () => {

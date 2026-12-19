@@ -1018,9 +1018,12 @@ async function findCompaniesAuto() {
 
     state.foundCompanies = data.results || [];
     renderFinderResults();
+    const blockedNote = data.searchBlocked
+      ? ' — Mesin pencari gratis membatasi IP server cloud. Masukkan Serper API Key (gratis di serper.dev) atau jalankan di localhost.'
+      : '';
     setFeedback(
       'finderFeedback',
-      `Selesai (${data.engine}): memindai ${data.scannedCount} website, ditemukan ${state.foundCompanies.length} perusahaan dengan email publik.`,
+      `Selesai (${data.engine}): memindai ${data.scannedCount} website, ditemukan ${state.foundCompanies.length} perusahaan dengan email publik.${blockedNote}`,
       state.foundCompanies.length === 0
     );
   } catch (err) {
@@ -1151,9 +1154,12 @@ async function runUniversalAiResearch() {
     }
 
     const aiLabel = data.usedAi ? `AI ${data.aiProvider || 'Pintar'} + Web Crawler` : 'Universal Crawler';
+    const blockedNote = data.searchBlocked
+      ? ' — Mesin pencari gratis membatasi IP cloud Vercel. Isi Serper API Key (gratis 2.500x di serper.dev) atau token DeepSeek/Gemini.'
+      : '';
     setFeedback(
       'aiFeedback',
-      `Selesai (${aiLabel} via ${data.engine}): memindai ${data.scannedCount} website, ${results.length} target siap dikirim & draf email otomatis terisi!`,
+      `Selesai (${aiLabel} via ${data.engine}): memindai ${data.scannedCount} website, ${results.length} target siap dikirim & draf email otomatis terisi!${blockedNote}`,
       results.length === 0
     );
   } catch (err) {

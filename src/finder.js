@@ -318,9 +318,38 @@ function parseDdgResults(html, max = 20) {
   return results;
 }
 
+function parseBingResults(html, max = 20) {
+  if (!html) return [];
+  const results = [];
+  const seen = new Set();
+  const regex = /<li class="b_algo"[\s\S]*?<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let match;
+  while ((match = regex.exec(html)) !== null && results.length < max) {
+    let href = String(match[1] || '').replace(/&amp;/g, '&');
+    if (href.includes('bing.com/ck/a') && href.includes('u=')) {
+      try {
+        const uParam = new URL(href).searchParams.get('u') || '';
+        if (uParam.startsWith('a1')) {
+          href = Buffer.from(uParam.slice(2), 'base64').toString('utf8');
+        }
+      } catch { }
+    }
+    if (!/^https?:\/\//i.test(href) || seen.has(href)) continue;
+    seen.add(href);
+    const title = match[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    results.push({ url: href, title });
+  }
+  return results;
+}
+
+async function searchViaBing(query) {
+  const url = `https://www.bing.com/search?q=${encodeURIComponent(query)}`;
+  const html = await fetchTextUncached(url, 5500);
+  return parseBingResults(html);
+}
+
 /**
- * Searches via DuckDuckGo (HTML endpoint, with Lite fallback). No API key required.
- * Requests are gently throttled to avoid rate-limit blocks.
+ * Searches via DuckDuckGo (HTML + Lite), falling back to Bing when DDG blocks cloud IPs.
  */
 async function searchViaDuckDuckGo(query) {
   const endpoints = [
@@ -333,11 +362,16 @@ async function searchViaDuckDuckGo(query) {
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     lastDdgCallAt = Date.now();
 
-    const html = await fetchTextWithTimeout(url, 9000);
+    const html = await fetchTextWithTimeout(url, 6000);
     const results = parseDdgResults(html);
-    if (results.length) return results;
+    if (results.length) return { results, engine: 'DuckDuckGo (Gratis)' };
   }
-  return [];
+
+  // Fallback to Bing HTML if DuckDuckGo blocked or returned 0 results
+  const bingResults = await searchViaBing(query);
+  if (bingResults.length) return { results: bingResults, engine: 'Bing (Gratis)' };
+
+  return { results: [], engine: 'DuckDuckGo/Bing (Gratis)' };
 }
 
 function extractEmailsFromHtml(html, mode = 'magang', customKeywords = null) {
@@ -423,9 +457,15 @@ async function findInternshipTargets({ mode = 'magang', posisi = '', lokasi = ''
     .filter(Boolean);
   const query = queryParts.join(' ');
 
-  const rawResults = serperApiKey
-    ? await searchViaSerper(query, serperApiKey, maxResults)
-    : await searchViaDuckDuckGo(query);
+  let engineLabel = serperApiKey ? 'Serper (Google)' : 'DuckDuckGo (Gratis)';
+  let rawResults = [];
+  if (serperApiKey) {
+    rawResults = await searchViaSerper(query, serperApiKey, maxResults);
+  } else {
+    const free = await searchViaDuckDuckGo(query);
+    rawResults = free.results;
+    engineLabel = free.engine;
+  }
 
   // Deduplicate by origin and skip job aggregators
   const seenOrigins = new Set();
@@ -463,8 +503,9 @@ async function findInternshipTargets({ mode = 'magang', posisi = '', lokasi = ''
   return {
     mode,
     query,
-    engine: serperApiKey ? 'Serper (Google)' : 'DuckDuckGo (Gratis)',
+    engine: engineLabel,
     scannedCount: candidates.length,
+    searchBlocked: !serperApiKey && candidates.length === 0,
     results: found
   };
 }
@@ -474,6 +515,7 @@ async function findInternshipTargets({ mode = 'magang', posisi = '', lokasi = ''
  */
 async function findUniversalTargets({
   queries = [],
+  suggestedWebsites = [],
   priorityKeywords = [],
   defaultRole = 'Tim Terkait',
   topicLabel = '',
@@ -482,12 +524,21 @@ async function findUniversalTargets({
 }) {
   const maxResults = Math.max(1, Math.min(30, Number(limit) || 10));
   const rawResults = [];
+  let engineLabel = serperApiKey ? 'Serper (Google)' : 'DuckDuckGo (Gratis)';
 
-  for (const q of queries.slice(0, 3)) {
-    const list = serperApiKey
-      ? await searchViaSerper(q, serperApiKey, maxResults)
-      : await searchViaDuckDuckGo(q);
-    rawResults.push(...list);
+  for (const q of queries.slice(0, 2)) {
+    if (serperApiKey) {
+      const list = await searchViaSerper(q, serperApiKey, maxResults);
+      rawResults.push(...list);
+    } else {
+      const free = await searchViaDuckDuckGo(q);
+      rawResults.push(...free.results);
+      if (free.results.length) engineLabel = free.engine;
+    }
+  }
+
+  for (const siteUrl of (suggestedWebsites || [])) {
+    rawResults.push({ url: siteUrl, title: '' });
   }
 
   const seenOrigins = new Set();
@@ -524,8 +575,9 @@ async function findUniversalTargets({
 
   return {
     queries,
-    engine: serperApiKey ? 'Serper (Google)' : 'DuckDuckGo (Gratis)',
+    engine: engineLabel,
     scannedCount: candidates.length,
+    searchBlocked: !serperApiKey && candidates.length === 0,
     results: found
   };
 }
@@ -533,5 +585,6 @@ async function findUniversalTargets({
 module.exports = {
   findInternshipTargets,
   findUniversalTargets,
-  extractEmailsFromHtml
+  extractEmailsFromHtml,
+  parseBingResults
 };

@@ -106,6 +106,21 @@ async function callAiJson(aiCfg, promptText) {
   return callGeminiJson(aiCfg.apiKey, promptText);
 }
 
+function distillSearchKeywords(text) {
+  const stopWords = new Set([
+    'cari', 'carikan', 'tolong', 'dong', 'bro', 'brok', 'gua', 'gw', 'saya', 'aku',
+    'mau', 'ingin', 'butuh', 'yang', 'bisa', 'dapat', 'untuk', 'buat', 'dengan',
+    'di', 'ke', 'dari', 'pada', 'atau', 'dan', 'juga', 'aja', 'saja', 'gitu',
+    'conversi', 'konversi', 'sks', 'secara', 'langsung', 'kira', 'kirim', 'email'
+  ]);
+  const words = String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && !stopWords.has(w));
+  return words.slice(0, 6).join(' ') || String(text || '').trim();
+}
+
 /**
  * Turns a free-form user goal into search queries, target email keywords, and a tailored email template.
  */
@@ -120,18 +135,20 @@ async function planUniversalCampaign(userPrompt, aiOptions = {}) {
     : resolveAiConfig(aiOptions);
 
   if (!aiCfg.apiKey) {
+    const core = distillSearchKeywords(cleanPrompt);
     return {
       usedAi: false,
       aiProvider: null,
       searchQueries: [
-        `${cleanPrompt} kontak email`,
-        `${cleanPrompt} contact email`
+        `${core} kontak email`,
+        `${core} karir`
       ],
-      priorityKeywords: ['contact', 'info', 'hello', 'admin', 'hrd', 'career', 'marketing', 'partnership', 'support'],
+      suggestedWebsites: [],
+      priorityKeywords: ['hrd', 'career', 'magang', 'intern', 'contact', 'info', 'hello', 'admin', 'marketing', 'partnership'],
       defaultRole: 'Tim Terkait',
-      topicLabel: cleanPrompt,
-      subject: `Perihal: ${cleanPrompt} - {{perusahaan}}`,
-      body: `Halo {{nama}},\n\nPerkenalkan saya [Nama Kamu]. Saya menghubungi {{perusahaan}} terkait: ${cleanPrompt}.\n\n{{catatan}}\n\nApabila Bapak/Ibu berkenan, saya sangat terbuka untuk berdiskusi lebih lanjut. Terima kasih atas waktu dan perhatiannya.\n\nHormat saya,\n[Nama Kamu]\n[Kontak Kamu]`
+      topicLabel: core,
+      subject: `Perihal: ${core} - {{perusahaan}}`,
+      body: `Halo {{nama}},\n\nPerkenalkan saya [Nama Kamu]. Saya menghubungi {{perusahaan}} terkait ${core}.\n\n{{catatan}}\n\nApabila Bapak/Ibu berkenan, saya sangat terbuka untuk berdiskusi lebih lanjut. Terima kasih atas waktu dan perhatiannya.\n\nHormat saya,\n[Nama Kamu]\n[Kontak Kamu]`
     };
   }
 
@@ -141,7 +158,8 @@ User ingin melakukan outreach email dengan instruksi berikut:
 
 Tugasmu mengembalikan JSON valid dengan struktur persis berikut:
 {
-  "searchQueries": ["query pencarian google/duckduckgo ke-1 yang spesifik untuk menemukan website target asli (bukan portal lowongan/sosmed)", "query ke-2"],
+  "searchQueries": ["query pencarian pendek 4-6 kata tanpa kata sambung, misal 'perusahaan it karawang kontak email'", "query alternatif ke-2"],
+  "suggestedWebsites": ["https://contoh-domain-perusahaan-asli.co.id" (opsional, maksimal 8 URL website resmi perusahaan nyata di Indonesia yang relevan untuk dicek langsung oleh crawler — JANGAN mengarang URL atau email palsu)],
   "priorityKeywords": ["kata kunci bagian email yang paling relevan diprioritaskan, misal hrd, career, marketing, partnership, sales, info, admin"],
   "defaultRole": "sebutan penerima default jika nama tidak diketahui, misal Tim HRD / Tim Marketing / Pemilik Usaha",
   "topicLabel": "ringkasan singkat topik 2-5 kata",
@@ -155,7 +173,10 @@ Tugasmu mengembalikan JSON valid dengan struktur persis berikut:
     aiProvider: aiCfg.provider === 'deepseek' ? 'DeepSeek' : 'Gemini',
     searchQueries: Array.isArray(plan.searchQueries) && plan.searchQueries.length
       ? plan.searchQueries.slice(0, 3)
-      : [`${cleanPrompt} kontak email`],
+      : [`${distillSearchKeywords(cleanPrompt)} kontak email`],
+    suggestedWebsites: Array.isArray(plan.suggestedWebsites)
+      ? plan.suggestedWebsites.filter((u) => /^https?:\/\//i.test(String(u || ''))).slice(0, 8)
+      : [],
     priorityKeywords: Array.isArray(plan.priorityKeywords) ? plan.priorityKeywords : ['info', 'contact'],
     defaultRole: plan.defaultRole || 'Tim Terkait',
     topicLabel: plan.topicLabel || cleanPrompt,
@@ -228,5 +249,6 @@ Kembalikan JSON:
 module.exports = {
   planUniversalCampaign,
   enrichTargetsWithAi,
-  resolveAiConfig
+  resolveAiConfig,
+  distillSearchKeywords
 };
