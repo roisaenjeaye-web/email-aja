@@ -95,6 +95,15 @@ test('textToSimpleHtml escapes HTML (XSS safe for preview)', () => {
   assert.ok(html.includes('<br>'));
 });
 
+test('auto-infers HRD/person name & company from recipient email when missing', () => {
+  const out1 = renderTemplate('Halo {{nama}} di {{perusahaan}}', { email: 'hrd@nikifour.co.id' });
+  assert.strictEqual(out1, 'Halo Tim HRD / Rekrutmen di Nikifour');
+  const out2 = renderTemplate('Halo {{nama}} di {{perusahaan}}', { email: 'sinta.dewi@gmail.com' });
+  assert.strictEqual(out2, 'Halo Sinta Dewi di Perusahaan Bapak/Ibu');
+  const out3 = renderTemplate('{{posisi|Magang}} - {{posisi}}', { email: 'hrd@a.com', posisi: '' });
+  assert.strictEqual(out3, 'Magang - yang tersedia');
+});
+
 console.log('\n[3] crawler email extraction');
 test('extracts plain, mailto, HTML-entity and obfuscated emails', () => {
   const html = `

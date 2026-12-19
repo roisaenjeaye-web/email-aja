@@ -6,7 +6,7 @@ const multer = require('multer');
 const { parse } = require('csv-parse/sync');
 
 const { SMTP_PRESETS, verifySmtp, createTransporter } = require('./src/smtp');
-const { renderTemplate, textToSimpleHtml } = require('./src/template');
+const { renderTemplate, textToSimpleHtml, inferNameFromEmail, inferCompanyFromEmail } = require('./src/template');
 const mailerJob = require('./src/mailerJob');
 const db = require('./src/db');
 const auth = require('./src/auth');
@@ -604,9 +604,14 @@ function parseRecipientsFromText(rawText) {
     }
   }
 
-  const { recipients, duplicatesRemoved } = deduplicateRecipients(rawList);
+  const { recipients: uniqueList, duplicatesRemoved } = deduplicateRecipients(rawList);
+  const enrichedList = uniqueList.map((r) => ({
+    ...r,
+    nama: String(r.nama || '').trim() || inferNameFromEmail(r.email),
+    perusahaan: String(r.perusahaan || '').trim() || inferCompanyFromEmail(r.email)
+  }));
   return {
-    recipients,
+    recipients: enrichedList,
     columns: ['email', 'nama', 'perusahaan', 'posisi'],
     duplicatesRemoved
   };

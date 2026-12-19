@@ -189,14 +189,60 @@ function initSidebar() {
   });
 }
 
+const FREE_MAIL_DOMAINS_UI = new Set([
+  'gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.co.id', 'ymail.com',
+  'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'icloud.com', 'me.com', 'proton.me'
+]);
+
+function inferCompanyClient(email) {
+  const parts = String(email || '').trim().toLowerCase().split('@');
+  if (parts.length !== 2) return '';
+  const dom = parts[1];
+  if (!dom || FREE_MAIL_DOMAINS_UI.has(dom)) return 'Perusahaan Bapak/Ibu';
+  const base = (dom.split('.')[0] || '').replace(/[-_]+/g, ' ').trim();
+  if (!base) return 'Perusahaan Bapak/Ibu';
+  return base.length <= 3 ? base.toUpperCase() : base.split(/\s+/).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
+}
+
+function inferNameClient(email) {
+  const parts = String(email || '').trim().split('@');
+  if (parts.length !== 2) return 'Bapak/Ibu';
+  const local = parts[0].replace(/\+.*$/, '');
+  if (/^(hr|hrd|rekrut|rekrutmen|recruit|recruitment|talent|career|careers|karir|karier|jobs|job|hiring|people|magang|intern)/i.test(local)) {
+    return 'Tim HRD / Rekrutmen';
+  }
+  if (/^(sponsor|sponsorship|marketing|brand|promo|pr|comms|media|event|csr)/i.test(local)) {
+    return 'Tim Marketing / Sponsorship';
+  }
+  if (/^(partner|partners|partnership|partnerships|bd|business|collab|kerjasama|kemitraan|sales|growth)/i.test(local)) {
+    return 'Tim Partnership';
+  }
+  if (/^(info|hello|halo|contact|kontak|admin|support|cs|office|mail|sekretariat)/i.test(local)) {
+    return 'Bapak/Ibu';
+  }
+  const tokens = local.replace(/[0-9]+/g, '').split(/[._-]+/).filter((t) => t.length >= 2);
+  if (tokens.length >= 1 && tokens.length <= 3) {
+    return tokens.map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+  }
+  return 'Bapak/Ibu';
+}
+
 function renderTemplateClient(tpl, vars = {}) {
   const norm = {};
   for (const [k, v] of Object.entries(vars)) {
     norm[String(k).trim().toLowerCase()] = v == null ? '' : String(v);
   }
-  return String(tpl || '').replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_, rawKey) => {
+  if (norm.email) {
+    if (!String(norm.nama || '').trim()) norm.nama = inferNameClient(norm.email);
+    if (!String(norm.perusahaan || '').trim()) norm.perusahaan = inferCompanyClient(norm.email);
+  }
+  return String(tpl || '').replace(/\{\{\s*([^}|]+?)(?:\|([^}]*))?\s*\}\}/g, (_, rawKey, fallback) => {
     const key = rawKey.trim().toLowerCase();
-    return Object.prototype.hasOwnProperty.call(norm, key) ? norm[key] : '';
+    const val = Object.prototype.hasOwnProperty.call(norm, key) ? norm[key] : '';
+    if (val) return val;
+    if (fallback !== undefined) return fallback.trim();
+    if (norm.email && key === 'posisi') return 'yang tersedia';
+    return '';
   });
 }
 
@@ -861,6 +907,12 @@ el('btnQuickLoadList').addEventListener('click', async () => {
     count === 0
   );
 });
+if (el('btnSendGoAttachments')) {
+  el('btnSendGoAttachments').addEventListener('click', () => {
+    navigateTo('composer');
+    el('attachments')?.focus();
+  });
+}
 el('btnClearRecipients').addEventListener('click', () => {
   el('recipientsText').value = '';
   el('csvFile').value = '';
