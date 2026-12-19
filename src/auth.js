@@ -1,4 +1,7 @@
 const crypto = require('crypto');
+const { promisify } = require('util');
+
+const scryptAsync = promisify(crypto.scrypt);
 
 const SESSION_COOKIE = 'email_aja_session';
 const SESSION_TTL_SEC = 7 * 24 * 60 * 60; // 7 days
@@ -12,18 +15,18 @@ function getSigningSecret() {
   return crypto.createHash('sha256').update(`email-aja:${seed}`).digest('hex');
 }
 
-function hashPassword(password) {
+async function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
-  return `${salt}:${derived}`;
+  const derived = await scryptAsync(String(password), salt, 64);
+  return `${salt}:${derived.toString('hex')}`;
 }
 
-function verifyPassword(password, storedHash) {
+async function verifyPassword(password, storedHash) {
   if (!storedHash || !storedHash.includes(':')) return false;
   const [salt, originalHex] = storedHash.split(':');
-  const derivedBuf = crypto.scryptSync(String(password), salt, 64);
   const originalBuf = Buffer.from(originalHex, 'hex');
-  if (derivedBuf.length !== originalBuf.length) return false;
+  if (originalBuf.length !== 64) return false; // hash lama selalu 64 byte (scrypt keylen 64)
+  const derivedBuf = await scryptAsync(String(password), salt, 64);
   return crypto.timingSafeEqual(derivedBuf, originalBuf);
 }
 

@@ -1,41 +1,72 @@
-const CACHE_NAME = 'email-aja-v8';
+const CACHE_NAME = 'email-aja-v9';
 const APP_SHELL = [
   '/',
-  '/index.html',
   '/styles.css',
   '/app.js',
   '/manifest.json',
-  '/icon.svg'
+  '/icon.svg',
+  '/icon-192.png',
+  '/icon-512.png'
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)).then(() => self.skipWaiting())
+    caches.open(CACHE_NAME)
+      // addAll() gagal total jika ada satu URL 404 — tambahkan per URL & abaikan yang gagal
+      .then((cache) => Promise.allSettled(APP_SHELL.map((url) => cache.add(url))))
+      .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
 });
 
+function isCacheable(res) {
+  // Jangan pernah menyimpan error 4xx/5xx, redirect, atau response opaque ke cache
+  return Boolean(res) && res.ok && res.status === 200 && res.type !== 'opaque';
+}
+
 self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url);
-  // Always hit network for API calls
-  if (url.pathname.startsWith('/api/') || event.request.method !== 'GET') {
+  const request = event.request;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return; // font/CDN eksternal: langsung ke network
+  if (url.pathname.startsWith('/api/')) return; // API selalu real-time
+
+  // Navigasi halaman: network-first, fallback ke shell yang di-cache saat offline
+  if (request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
+    event.respondWith(
+      fetch(request)
+        .then((res) => {
+          if (isCacheable(res)) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match('/index.html').then((cached) => cached || caches.match('/')))
+    );
     return;
   }
 
+  // Aset statis: cache-first + revalidate di belakang (stale-while-revalidate)
   event.respondWith(
-    fetch(event.request)
-      .then((res) => {
-        const clone = res.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
-        return res;
-      })
-      .catch(() => caches.match(event.request))
+    caches.match(request, { ignoreSearch: true }).then((cached) => {
+      const network = fetch(request)
+        .then((res) => {
+          if (isCacheable(res)) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => cached);
+      return cached || network;
+    })
   );
 });

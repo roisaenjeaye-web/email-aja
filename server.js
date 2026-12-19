@@ -3,6 +3,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const crypto = require('crypto');
 const multer = require('multer');
 const { parse } = require('csv-parse/sync');
 
@@ -19,6 +20,12 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
+
+// Aset statis (app.js/styles.css) di index.html dimuat dengan query ?v=<versi>,
+// jadi aman di-cache lama (immutable) di produksi. Di lokal tetap no-cache agar
+// perubahan file langsung terlihat tanpa hard refresh.
+const IS_PROD = IS_VERCEL || process.env.NODE_ENV === 'production';
+const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
 // Vercel serverless functions enforce a ~4.5 MB request body limit, so keep a safe margin there.
 const MAX_FILE_BYTES = IS_VERCEL ? Math.floor(3.5 * 1024 * 1024) : 15 * 1024 * 1024;
@@ -59,6 +66,24 @@ app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  // CSP ketat: script hanya same-origin (tanpa inline handler), style boleh inline (banyak atribut style di HTML)
+  res.setHeader(
+    'Content-Security-Policy',
+    [
+      "default-src 'self'",
+      "script-src 'self'",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' data: https://fonts.gstatic.com",
+      "img-src 'self' data: blob: https://*.googleusercontent.com",
+      "connect-src 'self'",
+      "worker-src 'self'",
+      "manifest-src 'self'",
+      "base-uri 'self'",
+      "form-action 'self'",
+      "frame-ancestors 'none'",
+      "object-src 'none'"
+    ].join('; ')
+  );
   if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
@@ -125,7 +150,8 @@ const COMPRESSIBLE_CONTENT_RE = /^(text\/|application\/(json|javascript|manifest
 function gzipMiddleware(req, res, next) {
   if (req.method === 'HEAD' || req.headers.range) return next();
   const acceptEncoding = String(req.headers['accept-encoding'] || '').toLowerCase();
-  if (!acceptEncoding.includes('gzip')) return next();
+  const useBrotli = acceptEncoding.includes('br');
+  if (!useBrotli && !acceptEncoding.includes('gzip')) return next();
 
   const origWrite = res.write;
   const origEnd = res.end;
@@ -155,10 +181,12 @@ function gzipMiddleware(req, res, next) {
     }
 
     res.removeHeader('Content-Length');
-    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Content-Encoding', useBrotli ? 'br' : 'gzip');
     res.vary('Accept-Encoding');
 
-    stream = zlib.createGzip();
+    stream = useBrotli
+      ? zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } })
+      : zlib.createGzip();
     stream.on('data', (chunk) => {
       if (!origWrite.call(res, chunk)) {
         backpressured = true;
@@ -251,11 +279,47 @@ app.use(express.static(path.join(__dirname, 'public'), {
       res.setHeader('Cache-Control', 'no-store');
     } else if (base === 'index.html') {
       res.setHeader('Cache-Control', 'no-cache');
-    } else if (base === 'styles.css' || base === 'app.js' || base === 'icon.svg' || base === 'manifest.json') {
-      res.setHeader('Cache-Control', 'public, max-age=300');
+    } else if (base === 'app.js' || base === 'styles.css') {
+      // index.html memuat file ini dengan ?v=<versi>; naikkan versi setiap isi file berubah.
+      res.setHeader('Cache-Control', IS_PROD ? IMMUTABLE_CACHE_CONTROL : 'no-cache');
+    } else if (base === 'icon.svg' || base === 'manifest.json' || base.startsWith('icon-')) {
+      res.setHeader('Cache-Control', 'public, max-age=86400');
     }
   }
 }));
+
+// Cache lookup user per sesi (TTL singkat) supaya polling /api/job-status tiap 1 detik
+// tidak memicu findUserById ke TiDB pada setiap request. Invalidasi manual dipanggil
+// setelah update user (admin update, link/unlink Google).
+const USER_CACHE_TTL_MS = 30 * 1000;
+const userCache = new Map();
+
+async function findUserCached(uid) {
+  const id = Number(uid);
+  if (!id) return null;
+  const hit = userCache.get(id);
+  if (hit && hit.expiresAt > Date.now()) return hit.user;
+  let user;
+  try {
+    user = await db.findUserById(id);
+  } catch (_) {
+    return null; // error DB sesaat: jangan di-cache
+  }
+  if (userCache.size >= 500) {
+    const now = Date.now();
+    for (const [key, entry] of userCache) {
+      if (entry.expiresAt <= now) userCache.delete(key);
+    }
+    if (userCache.size >= 1000) userCache.clear();
+  }
+  userCache.set(id, { user, expiresAt: Date.now() + USER_CACHE_TTL_MS });
+  return user;
+}
+
+function invalidateUserCache(uid) {
+  const id = Number(uid);
+  if (id) userCache.delete(id);
+}
 
 app.use('/api', async (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -276,7 +340,7 @@ app.use('/api', async (req, res, next) => {
   if (db.isConnected()) {
     const session = auth.getSessionFromRequest(req);
     if (session && session.uid) {
-      const u = await db.findUserById(session.uid).catch(() => null);
+      const u = await findUserCached(session.uid);
       if (u && u.is_active === 0) {
         auth.clearSessionCookie(req, res);
       } else if (u) {
@@ -420,7 +484,7 @@ app.post('/api/auth/register', async (req, res) => {
       return res.status(400).json({ ok: false, error: 'Email sudah terdaftar. Silakan login.' });
     }
 
-    const passwordHash = auth.hashPassword(password);
+    const passwordHash = await auth.hashPassword(password);
     const user = await db.createUser({
       email,
       name: name || email.split('@')[0],
@@ -473,7 +537,7 @@ app.post('/api/auth/login', async (req, res) => {
     if (!userRow.password_hash) {
       return res.status(401).json({ ok: false, error: 'Akun ini terdaftar lewat Google. Silakan klik Masuk dengan Google.' });
     }
-    if (!auth.verifyPassword(password, userRow.password_hash)) {
+    if (!(await auth.verifyPassword(password, userRow.password_hash))) {
       return res.status(401).json({ ok: false, error: 'Email atau password salah.' });
     }
 
@@ -538,6 +602,7 @@ app.get('/api/auth/google/callback', async (req, res) => {
         googleEmail: gUser.email,
         avatarUrl: gUser.avatarUrl
       });
+      invalidateUserCache(parsedState.userId);
       auth.setSessionCookie(req, res, linked);
       req.user = linked;
       audit(req, 'link_google', `Menautkan Google: ${gUser.email}`);
@@ -557,6 +622,7 @@ app.get('/api/auth/google/callback', async (req, res) => {
           googleEmail: gUser.email,
           avatarUrl: gUser.avatarUrl
         });
+        invalidateUserCache(byEmail.id);
       } else {
         const allowed = await db.isRegistrationEnabled();
         if (!allowed) {
@@ -596,6 +662,7 @@ app.post('/api/auth/google/unlink', async (req, res) => {
   try {
     if (!req.user) return res.status(401).json({ ok: false, error: 'Belum login.' });
     const updated = await db.unlinkGoogleFromUser(req.user.id);
+    invalidateUserCache(req.user.id);
     audit(req, 'unlink_google', 'Memutus tautan Google');
     res.json({ ok: true, user: updated });
   } catch (err) {
@@ -846,6 +913,50 @@ app.post('/api/send-test', attachmentUpload, async (req, res) => {
 });
 
 // Single-email serverless endpoint (used by Vercel client-side queue)
+// Pool transporter untuk /api/send-one: satu koneksi SMTP dipakai ulang antar request
+// selama instance function masih hangat (di serverless koneksi bertahan beberapa menit).
+const SEND_ONE_TRANSPORTER_TTL_MS = 5 * 60 * 1000;
+const sendOneTransporters = new Map(); // key -> { transporter, expiresAt }
+
+function smtpAccountCacheKey(account) {
+  return crypto.createHash('sha256')
+    .update(`${account.host}|${Number(account.port) || 587}|${account.user}|${account.pass}`)
+    .digest('hex');
+}
+
+function getPooledTransporter(account) {
+  const key = smtpAccountCacheKey(account);
+  const now = Date.now();
+  const entry = sendOneTransporters.get(key);
+  if (entry && entry.expiresAt > now) {
+    entry.expiresAt = now + SEND_ONE_TRANSPORTER_TTL_MS;
+    return entry.transporter;
+  }
+  if (entry) {
+    try { entry.transporter.close(); } catch (_) { }
+    sendOneTransporters.delete(key);
+  }
+  if (sendOneTransporters.size >= 8) {
+    for (const [k, v] of sendOneTransporters) {
+      if (v.expiresAt <= now) {
+        try { v.transporter.close(); } catch (_) { }
+        sendOneTransporters.delete(k);
+      }
+    }
+  }
+  const transporter = createTransporter(account, { pooled: true });
+  sendOneTransporters.set(key, { transporter, expiresAt: now + SEND_ONE_TRANSPORTER_TTL_MS });
+  return transporter;
+}
+
+function evictPooledTransporter(account) {
+  const key = smtpAccountCacheKey(account);
+  const entry = sendOneTransporters.get(key);
+  if (!entry) return;
+  sendOneTransporters.delete(key);
+  try { entry.transporter.close(); } catch (_) { }
+}
+
 app.post('/api/send-one', attachmentUpload, async (req, res) => {
   const files = req.files || [];
   try {
@@ -898,7 +1009,7 @@ app.post('/api/send-one', attachmentUpload, async (req, res) => {
       throw new Error('Konfigurasi SMTP akun pengirim belum lengkap.');
     }
 
-    const transporter = createTransporter(account);
+    const transporter = getPooledTransporter(account);
     const senderAddress = account.fromEmail || account.user;
     const formattedFrom = account.fromName ? `"${account.fromName.replace(/"/g, '')}" <${senderAddress}>` : senderAddress;
 
@@ -919,8 +1030,10 @@ app.post('/api/send-one', attachmentUpload, async (req, res) => {
     let info;
     try {
       info = await transporter.sendMail(mailOptions);
-    } finally {
-      transporter.close();
+    } catch (err) {
+      // Koneksi pooled bisa basi (timeout/putus di sisi SMTP): buang agar request berikutnya membuka koneksi baru
+      evictPooledTransporter(account);
+      throw err;
     }
 
     const msg = `Terkirim via ${senderAddress} (${info.messageId || 'OK'})`;
@@ -999,9 +1112,7 @@ app.post('/api/start-job', attachmentUpload, async (req, res) => {
     audit(req, dryRun ? 'start_job_dryrun' : 'start_job', `${recipients.length} target | Subject: "${bodyData.subject}"`);
     res.json({ ok: true, jobId, total: recipients.length, skippedCount });
   } catch (err) {
-    for (const f of files) {
-      fs.unlink(f.path, () => { });
-    }
+    cleanupUploadedFiles(files);
     res.status(400).json({ ok: false, error: err.message });
   }
 });
@@ -1285,6 +1396,7 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
     }
     const { role, is_active } = req.body || {};
     const updated = await db.updateUserAdmin(targetId, { role, is_active });
+    invalidateUserCache(targetId);
     audit(req, 'admin_update_user', `User #${targetId} (${updated?.email || ''}) -> role=${updated?.role}, active=${updated?.is_active}`);
     res.json({ ok: true, user: updated });
   } catch (err) {

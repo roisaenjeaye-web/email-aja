@@ -31,7 +31,7 @@ async function waitForHealth(retries = 40) {
 (async () => {
   const child = spawn(process.execPath, ['server.js'], {
     cwd: path.join(__dirname, '..'),
-    env: { ...process.env, PORT: String(PORT), TIDB_HOST: '', TIDB_USER: '', APP_PIN: '' },
+    env: { ...process.env, PORT: String(PORT), TIDB_HOST: '', TIDB_USER: '', APP_PIN: '', NODE_ENV: '' },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let serverLog = '';
@@ -47,10 +47,11 @@ async function waitForHealth(retries = 40) {
     const html = await htmlRes.text();
     check('index.html berisi #authNotice & #attachmentLabel', html.includes('id="authNotice"') && html.includes('id="attachmentLabel"'));
     check('index.html terkompresi gzip', htmlRes.headers.get('content-encoding') === 'gzip', htmlRes.headers.get('content-encoding') || 'none');
+    check('index.html memuat app.js?v= dengan defer + preload', /<script src="\/app\.js\?v=[^"]+" defer><\/script>/.test(html) && /<link rel="preload" href="\/app\.js\?v=[^"]+" as="script"/.test(html));
 
     const jsRes = await fetch(`${BASE}/app.js`, { headers: { 'Accept-Encoding': 'gzip' } });
     const jsBody = await jsRes.text();
-    check('/app.js gzip + cache max-age=300', jsRes.ok && jsBody.includes('scheduleEstimate') && jsRes.headers.get('content-encoding') === 'gzip' && jsRes.headers.get('cache-control') === 'public, max-age=300', `enc=${jsRes.headers.get('content-encoding')} cc=${jsRes.headers.get('cache-control')}`);
+    check('/app.js gzip + cache lokal no-cache', jsRes.ok && jsBody.includes('scheduleEstimate') && jsRes.headers.get('content-encoding') === 'gzip' && jsRes.headers.get('cache-control') === 'no-cache', `enc=${jsRes.headers.get('content-encoding')} cc=${jsRes.headers.get('cache-control')}`);
 
     const swRes = await fetch(`${BASE}/sw.js`);
     await swRes.text();

@@ -1,6 +1,10 @@
 const mysql = require('mysql2/promise');
 const secretbox = require('./secretbox');
 
+// Versi skema saat ini. Naikkan setiap kali DDL/migrasi di initSchema() berubah supaya
+// cold start berikutnya bisa melewati seluruh blok DDL lewat fast-path (1 query saja).
+const SCHEMA_VERSION = '1';
+
 class TiDBStore {
   constructor() {
     this.pool = null;
@@ -148,6 +152,14 @@ class TiDBStore {
   async initSchema() {
     if (!this.pool) return;
 
+    // Fast-path: lewati seluruh DDL jika versi skema tersimpan sudah sama (hemat ~20 query per cold start)
+    try {
+      const [rows] = await this.pool.query("SELECT setting_value FROM app_settings WHERE setting_key = 'schema_version' LIMIT 1");
+      if (rows[0] && rows[0].setting_value === SCHEMA_VERSION) return;
+    } catch (_) {
+      // Tabel app_settings belum ada (instalasi baru) -> lanjut init penuh
+    }
+
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS users (
         id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -289,6 +301,13 @@ class TiDBStore {
     if (!admins.length) {
       await this.pool.query("UPDATE users SET role = 'admin' ORDER BY id ASC LIMIT 1").catch(() => { });
     }
+
+    // Tandai skema sudah terpasang agar cold start berikutnya cukup 1 query (lihat fast-path di atas)
+    await this.pool.query(
+      `INSERT INTO app_settings (setting_key, setting_value) VALUES ('schema_version', ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+      [SCHEMA_VERSION]
+    ).catch(() => { });
   }
 
   _requirePool() {
@@ -559,9 +578,11 @@ class TiDBStore {
 
   async hasJobLog(jobId, email) {
     if (!this.pool || !jobId || !email) return false;
+    // Email selalu disimpan lowercase (lihat appendJobLog) supaya index
+    // idx_job_logs_job_email (job_id, email) terpakai tanpa fungsi LOWER() pada kolom.
     const [rows] = await this.pool.query(
-      "SELECT 1 FROM job_logs WHERE job_id = ? AND LOWER(email) = LOWER(?) AND status = 'sent' LIMIT 1",
-      [String(jobId), String(email)]
+      "SELECT 1 FROM job_logs WHERE job_id = ? AND email = ? AND status = 'sent' LIMIT 1",
+      [String(jobId), String(email).trim().toLowerCase()]
     );
     return rows.length > 0;
   }
@@ -590,7 +611,7 @@ class TiDBStore {
     await this.pool.query(
       `INSERT INTO job_logs (job_id, recipient_index, email, nama, perusahaan, status, message)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [jobId, log.index, log.email, log.nama || '', log.perusahaan || '', log.status, log.message || '']
+      [jobId, log.index, String(log.email || '').trim().toLowerCase(), log.nama || '', log.perusahaan || '', log.status, log.message || '']
     );
   }
 

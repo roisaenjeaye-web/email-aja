@@ -7,7 +7,8 @@
     "start": "node server.js",
     "test": "node scripts/self-eval.js",
     "smoke": "node scripts/smoke-http.js",
-    "check": "node --check server.js && node --check src/db.js && node --check src/mailerJob.js && node --check src/finder.js && node --check src/ai.js && node --check src/secretbox.js && node --check public/app.js"
+    "check": "node --check server.js && node --check src/db.js && node --check src/mailerJob.js && node --check src/finder.js && node --check src/ai.js && node --check src/auth.js && node --check src/secretbox.js && node --check public/app.js && node --check public/sw.js",
+    "icons": "node scripts/make-icons.js"
   },
   "keywords": [],
   "author": "",

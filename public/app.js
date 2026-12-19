@@ -22,8 +22,17 @@ const state = {
   user: null,
   authMode: 'login',
   clientCancel: false,
-  pollTimer: null
+  pollTimer: null,
+  pollInFlight: false
 };
+
+// Google Fonts dimuat non-blocking (sebelumnya <link> di <head> memblokir render).
+(function loadWebFonts() {
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = 'https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700;800&family=DM+Sans:wght@400;500;700&display=swap';
+  document.head.appendChild(link);
+})();
 
 const nativeFetch = window.fetch.bind(window);
 window.fetch = async (input, init = {}) => {
@@ -693,8 +702,13 @@ async function runClientSideSendQueue() {
     state.currentLogs = [];
   }
 
+  let lastPersistAt = 0;
   const persist = (nextIndex) => {
     if (files.length > 0 || nextIndex < 1) return; // attachments cannot be restored after reload
+    // Throttle: tulis localStorage maksimal 1x per 2 detik (sebelumnya tiap email, JSON.stringify besar berulang)
+    const now = Date.now();
+    if (now - lastPersistAt < 2000) return;
+    lastPersistAt = now;
     savePendingJob({
       jobId,
       total,
@@ -805,13 +819,23 @@ async function runClientSideSendQueue() {
   if (state.dbConnected) refreshTiDbHistory();
 }
 
+function stopPolling() {
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+}
+
 function startPolling() {
-  if (state.pollTimer) clearInterval(state.pollTimer);
+  stopPolling();
   pollJobStatus();
   state.pollTimer = setInterval(pollJobStatus, 1000);
 }
 
 async function pollJobStatus() {
+  // Jangan polling saat tab tersembunyi atau request sebelumnya belum selesai
+  if (document.hidden || state.pollInFlight) return;
+  state.pollInFlight = true;
   try {
     const res = await fetch('/api/job-status');
     const { job } = await res.json();
@@ -835,28 +859,45 @@ async function pollJobStatus() {
     } else if (job.status === 'completed') {
       badge.textContent = 'Selesai';
       badge.className = 'badge badge-success';
-      clearInterval(state.pollTimer);
+      stopPolling();
       setFeedback('sendFeedback', `Selesai! Terkirim: ${job.sent}, Gagal: ${job.failed}.`, job.failed > 0);
       if (state.dbConnected) refreshTiDbHistory();
     } else if (job.status === 'cancelled') {
       badge.textContent = 'Dibatalkan';
       badge.className = 'badge badge-danger';
-      clearInterval(state.pollTimer);
+      stopPolling();
       setFeedback('sendFeedback', 'Pengiriman dibatalkan oleh pengguna.', true);
     } else if (job.status === 'error') {
       badge.textContent = 'Error';
       badge.className = 'badge badge-danger';
-      clearInterval(state.pollTimer);
+      stopPolling();
     }
 
     if (job.logs && job.logs.length) {
-      state.currentLogs = job.logs;
-      renderLogRows(job.logs);
+      // Render ulang hanya jika daftar log benar-benar berubah (hemat kerja DOM tiap detik)
+      const prev = state.currentLogs[state.currentLogs.length - 1];
+      const next = job.logs[job.logs.length - 1];
+      const unchanged = state.currentLogs.length === job.logs.length
+        && prev && next
+        && prev.index === next.index
+        && prev.status === next.status
+        && prev.message === next.message;
+      if (!unchanged) {
+        state.currentLogs = job.logs;
+        renderLogRows(job.logs);
+      }
     }
   } catch (_) {
     // Ignore transient polling errors
+  } finally {
+    state.pollInFlight = false;
   }
 }
+
+// Saat tab kembali aktif, langsung perbarui status tanpa menunggu interval berikutnya.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && state.pollTimer) pollJobStatus();
+});
 
 function validateAttachments(showFeedback = true) {
   const files = Array.from(el('attachments').files || []);
@@ -1450,15 +1491,22 @@ function renderSenderPool() {
     .map((acc, idx) => `<tr>
       <td>${escapeHtml(acc.fromEmail || acc.user)} ${acc.fromName ? `(${escapeHtml(acc.fromName)})` : ''}</td>
       <td>${escapeHtml(acc.host)}:${acc.port}</td>
-      <td><button type="button" class="btn btn-ghost" onclick="removeSenderFromPool(${idx})">Hapus</button></td>
+      <td><button type="button" class="btn btn-ghost" data-remove-index="${idx}">Hapus</button></td>
     </tr>`)
     .join('');
 }
 
-window.removeSenderFromPool = function (idx) {
+function removeSenderFromPool(idx) {
   state.senderPool.splice(idx, 1);
   renderSenderPool();
-};
+}
+
+// Event delegation: menggantikan onclick inline (inline handler diblokir CSP script-src 'self')
+el('senderPoolBody').addEventListener('click', (event) => {
+  const btn = event.target.closest('button[data-remove-index]');
+  if (!btn) return;
+  removeSenderFromPool(Number(btn.dataset.removeIndex));
+});
 
 function addCurrentSmtpToPool() {
   const cfg = getSmtpConfig();
