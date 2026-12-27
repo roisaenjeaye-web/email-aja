@@ -15,6 +15,7 @@ const auth = require('./src/auth');
 const { findInternshipTargets, findUniversalTargets } = require('./src/finder');
 const { planUniversalCampaign, enrichTargetsWithAi } = require('./src/ai');
 const secretbox = require('./src/secretbox');
+const { emitAuthAudit } = require('./src/roisAudit');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -524,11 +525,13 @@ app.post('/api/auth/login', async (req, res) => {
 
     const loginLimitKey = `login:${getClientIp(req)}:${email}`;
     if (authRateLimited(loginLimitKey, 15)) {
+      emitAuthAudit({ userEmail: email, userRole: 'unknown', eventType: 'lockout', ipAddress: getClientIp(req), userAgent: req.get('user-agent') || '' }).catch(() => {});
       return res.status(429).json({ ok: false, error: 'Terlalu banyak percobaan login. Coba lagi dalam 15 menit.' });
     }
 
     const userRow = await db.findUserByEmail(email);
     if (!userRow) {
+      emitAuthAudit({ userEmail: email, userRole: 'unknown', eventType: 'login_failed', ipAddress: getClientIp(req), userAgent: req.get('user-agent') || '' }).catch(() => {});
       return res.status(401).json({ ok: false, error: 'Email atau password salah.' });
     }
     if (userRow.is_active === 0) {
@@ -538,6 +541,7 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(401).json({ ok: false, error: 'Akun ini terdaftar lewat Google. Silakan klik Masuk dengan Google.' });
     }
     if (!(await auth.verifyPassword(password, userRow.password_hash))) {
+      emitAuthAudit({ userEmail: email, userRole: userRow.role || 'user', eventType: 'login_failed', ipAddress: getClientIp(req), userAgent: req.get('user-agent') || '' }).catch(() => {});
       return res.status(401).json({ ok: false, error: 'Email atau password salah.' });
     }
 
@@ -546,6 +550,7 @@ app.post('/api/auth/login', async (req, res) => {
     req.user = user;
     resetAuthRateLimit(loginLimitKey);
     audit(req, 'login', 'Login via email/password');
+    emitAuthAudit({ userEmail: user.email, userRole: user.role || 'user', eventType: 'login_success', ipAddress: getClientIp(req), userAgent: req.get('user-agent') || '' }).catch(() => {});
     res.json({ ok: true, user });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message || 'Gagal login.' });
@@ -553,7 +558,10 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 app.post('/api/auth/logout', (req, res) => {
-  if (req.user) audit(req, 'logout', 'Logout');
+  if (req.user) {
+    audit(req, 'logout', 'Logout');
+    emitAuthAudit({ userEmail: req.user.email, userRole: req.user.role || 'user', eventType: 'logout', ipAddress: getClientIp(req), userAgent: req.get('user-agent') || '' }).catch(() => {});
+  }
   auth.clearSessionCookie(req, res);
   res.json({ ok: true });
 });
@@ -652,6 +660,7 @@ app.get('/api/auth/google/callback', async (req, res) => {
     auth.setSessionCookie(req, res, user);
     req.user = user;
     audit(req, 'login_google', `Login via Google (${gUser.email})`);
+    emitAuthAudit({ userEmail: user.email || gUser.email, userRole: user.role || 'user', eventType: 'login_success', ipAddress: getClientIp(req), userAgent: req.get('user-agent') || '', meta: { provider: 'google' } }).catch(() => {});
     res.redirect('/');
   } catch (err) {
     res.redirect(`/?authError=${encodeURIComponent(err.message || 'google_failed')}`);
