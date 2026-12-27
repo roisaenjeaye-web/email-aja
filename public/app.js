@@ -528,6 +528,9 @@ async function startBulkJob() {
   }
   if (!validateAttachments()) return;
 
+  if (state.dbConnected && (!el('attachments')?.files || el('attachments').files.length === 0)) {
+    return startChunkedDbCampaign();
+  }
   if (state.isVercel) {
     return runClientSideSendQueue();
   }
@@ -559,6 +562,19 @@ async function startBulkJob() {
 }
 
 async function cancelBulkJob() {
+  if (state.activeCampaignId) {
+    const cid = state.activeCampaignId;
+    if (state.campaignAbort) { try { state.campaignAbort.abort(); } catch {} }
+    await fetch(`/api/campaigns/${cid}/cancel`, { method: 'POST' }).catch(() => {});
+    state.campaignRunning = false;
+    el('btnStartSend').disabled = false;
+    const bp = el('btnPauseCampaign'); if (bp) bp.disabled = true;
+    el('btnCancelSend').disabled = true;
+    el('serverStatus').textContent = 'Dibatalkan';
+    el('serverStatus').className = 'badge badge-danger';
+    setFeedback('sendFeedback', `Campaign #${cid} dibatalkan.`, true);
+    return;
+  }
   if (state.isVercel) {
     state.clientCancel = true;
     return;
@@ -1290,7 +1306,17 @@ function loadFailedRecipientsFromLogs() {
 }
 
 el('btnExportLogs').addEventListener('click', exportCurrentLogsCsv);
-el('btnRetryFailed').addEventListener('click', loadFailedRecipientsFromLogs);
+el('btnRetryFailed').addEventListener('click', async () => {
+  if (state.activeCampaignId) {
+    const r = await fetch(`/api/campaigns/${state.activeCampaignId}/retry-failed`, { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.retried > 0) {
+      setFeedback('sendFeedback', `Mengulang ${d.retried} target gagal...`, false);
+      return runChunkedCampaignLoop(state.activeCampaignId);
+    }
+  }
+  return loadFailedRecipientsFromLogs();
+});
 
 // ==================== Company Finder ====================
 
@@ -1573,6 +1599,7 @@ function renderAuthUI() {
   const bar = el('accountBar');
   const adminSec = el('sec-admin');
   const navAdmin = el('navAdminLink');
+  const navRoisCmd = el('navRoisCommandLink');
 
   // Bootstrap hint: no accounts exist yet -> first registration becomes Admin
   const notice = el('authNotice');
@@ -1612,6 +1639,7 @@ function renderAuthUI() {
     el('adminRoleBadge').classList.toggle('hidden', !isAdmin);
     adminSec.classList.toggle('hidden', !isAdmin);
     navAdmin.classList.toggle('hidden', !isAdmin);
+    navRoisCmd.classList.toggle('hidden', !isAdmin);
     if (!isAdmin && state.page === 'admin') navigateTo('home');
 
     el('accountDisplayName').textContent = state.user.name || state.user.email;
@@ -1991,3 +2019,160 @@ if (btnInstallPwa) {
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => { });
 }
+
+
+// ==================== RFC-001 TiDB Chunked Campaign Engine ====================
+state.activeCampaignId = null;
+state.campaignAbort = null;
+state.campaignRunning = false;
+
+function renderCampaignProgress({ sent = 0, failed = 0, total = 0, remaining = 0 }) {
+  const processed = Number(sent) + Number(failed);
+  const t = Math.max(Number(total) || (processed + Number(remaining)), 1);
+  const pct = Math.min(100, Math.round((processed / t) * 100));
+  el('progressText').textContent = `${processed} / ${t} diproses (${pct}%)`;
+  el('progressCounts').textContent = `Terkirim: ${sent} | Gagal: ${failed} | Sisa: ${remaining}`;
+  el('progressFill').style.width = `${pct}%`;
+}
+
+async function startChunkedDbCampaign() {
+  const subject = el('emailSubject').value.trim();
+  const bodyText = el('emailBody').value;
+  const isHtml = Boolean(el('isHtml')?.checked);
+  const dryRun = Boolean(el('dryRun')?.checked);
+  const delayMs = Math.max(0, Math.min(2500, (Number(el('delaySeconds')?.value) || 0) * (dryRun ? 50 : 1000)));
+  const smtpPool = state.senderPool.length ? state.senderPool : (typeof getCurrentSmtpAccount === 'function' ? [getCurrentSmtpAccount()] : []);
+  const recipients = state.recipients.map((r) => ({ email: r.email, name: r.nama || r.name || '', company: r.perusahaan || r.company || '' }));
+
+  setFeedback('sendFeedback', 'Membuat antrean campaign di TiDB...');
+  state.currentLogs = [];
+  const res = await fetch('/api/campaigns', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ subject, bodyText, bodyHtml: isHtml ? bodyText : '', smtpPool, delayMs, dryRun, recipients }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    setFeedback('sendFeedback', data.error || 'Gagal membuat campaign.', true);
+    return;
+  }
+  state.activeCampaignId = data.campaign.id;
+  el('campaignResumeBanner')?.classList.add('hidden');
+  return runChunkedCampaignLoop(data.campaign.id);
+}
+
+async function runChunkedCampaignLoop(campaignId) {
+  if (state.campaignRunning) return;
+  state.activeCampaignId = campaignId;
+  state.campaignRunning = true;
+  state.campaignAbort = new AbortController();
+  el('btnStartSend').disabled = true;
+  const bp = el('btnPauseCampaign'); if (bp) bp.disabled = false;
+  el('btnCancelSend').disabled = false;
+  el('campaignResumeBanner')?.classList.add('hidden');
+  el('serverStatus').textContent = 'Mengirim (Chunked)…';
+  el('serverStatus').className = 'badge badge-running';
+
+  let last = { status: 'running', sent: 0, failed: 0, total: 0, remaining: 1 };
+  try {
+    while (state.campaignRunning && !state.campaignAbort.signal.aborted) {
+      const res = await fetch(`/api/campaigns/${campaignId}/tick`, {
+        method: 'POST',
+        signal: state.campaignAbort.signal,
+      });
+      const d = await res.json();
+      if (!res.ok || !d.ok) throw new Error(d.error || 'Tick gagal');
+      last = d;
+      if (Array.isArray(d.batchLogs)) {
+        d.batchLogs.forEach((l) => state.currentLogs.push({
+          index: state.currentLogs.length + 1,
+          email: l.email, nama: l.name || '', perusahaan: l.company || '',
+          status: l.status, message: l.message || '',
+        }));
+        renderLogRows(state.currentLogs);
+      }
+      renderCampaignProgress(d);
+      if (d.status !== 'running' || Number(d.remaining) === 0) break;
+    }
+  } catch (err) {
+    if (err && err.name !== 'AbortError') {
+      setFeedback('sendFeedback', `Tick berhenti: ${err.message}`, true);
+    }
+  } finally {
+    state.campaignRunning = false;
+    el('btnStartSend').disabled = false;
+    if (bp) bp.disabled = true;
+    el('btnCancelSend').disabled = last.status !== 'paused';
+  }
+
+  if (last.status === 'completed') {
+    el('serverStatus').textContent = 'Selesai';
+    el('serverStatus').className = 'badge badge-success';
+    setFeedback('sendFeedback', `Campaign #${campaignId} selesai! Terkirim: ${last.sent}, Gagal: ${last.failed}.`, last.failed > 0);
+    if (typeof refreshTiDbHistory === 'function') refreshTiDbHistory();
+  } else if (last.status === 'paused') {
+    el('serverStatus').textContent = 'Dijeda';
+    el('serverStatus').className = 'badge';
+    setFeedback('sendFeedback', `Campaign #${campaignId} dijeda. Sisa ${last.remaining} target.`, false);
+    const ban = el('campaignResumeBanner');
+    if (ban) {
+      ban.classList.remove('hidden');
+      el('campaignResumeText').textContent = `Campaign #${campaignId} dijeda (${last.sent} terkirim, ${last.failed} gagal, ${last.remaining} tersisa).`;
+    }
+  }
+}
+
+async function pauseChunkedCampaign() {
+  if (!state.activeCampaignId) return;
+  const cid = state.activeCampaignId;
+  if (state.campaignAbort) { try { state.campaignAbort.abort(); } catch {} }
+  state.campaignRunning = false;
+  await fetch(`/api/campaigns/${cid}/pause`, { method: 'POST' }).catch(() => {});
+  el('btnStartSend').disabled = false;
+  const bp = el('btnPauseCampaign'); if (bp) bp.disabled = true;
+  el('serverStatus').textContent = 'Dijeda';
+  el('serverStatus').className = 'badge';
+  setFeedback('sendFeedback', `Campaign #${cid} dijeda.`, false);
+  const ban = el('campaignResumeBanner');
+  if (ban) {
+    ban.classList.remove('hidden');
+    el('campaignResumeText').textContent = `Campaign #${cid} dijeda. Klik Lanjutkan untuk meneruskan.`;
+  }
+}
+
+async function checkActiveCampaignOnLoad() {
+  try {
+    const res = await fetch('/api/campaigns/active');
+    if (!res.ok) return;
+    const d = await res.json();
+    const camp = d && d.campaign;
+    if (!camp) return;
+    state.activeCampaignId = camp.id;
+    state.currentLogs = (camp.logs || []).filter((r) => r.status === 'sent' || r.status === 'failed').map((r, idx) => ({
+      index: idx + 1, email: r.email, nama: r.name || '', perusahaan: r.company || '',
+      status: r.status, message: r.last_error || (r.status === 'sent' ? 'Terkirim' : 'Gagal'),
+    }));
+    renderLogRows(state.currentLogs);
+    renderCampaignProgress({ sent: camp.sent_count, failed: camp.failed_count, total: camp.total_count, remaining: camp.remaining });
+    const ban = el('campaignResumeBanner');
+    if (ban) {
+      ban.classList.remove('hidden');
+      el('campaignResumeText').textContent = `Campaign #${camp.id} (${camp.status}): ${camp.sent_count} terkirim, ${camp.failed_count} gagal, ${camp.remaining} tersisa.`;
+    }
+  } catch {}
+}
+
+el('btnPauseCampaign')?.addEventListener('click', pauseChunkedCampaign);
+el('btnResumeCampaign')?.addEventListener('click', async () => {
+  if (!state.activeCampaignId) return;
+  await fetch(`/api/campaigns/${state.activeCampaignId}/resume`, { method: 'POST' });
+  runChunkedCampaignLoop(state.activeCampaignId);
+});
+el('btnDiscardCampaign')?.addEventListener('click', async () => {
+  if (!state.activeCampaignId) return;
+  await fetch(`/api/campaigns/${state.activeCampaignId}/cancel`, { method: 'POST' });
+  state.activeCampaignId = null;
+  el('campaignResumeBanner')?.classList.add('hidden');
+  setFeedback('sendFeedback', 'Campaign dibatalkan.', true);
+});
+window.addEventListener('DOMContentLoaded', () => setTimeout(checkActiveCampaignOnLoad, 800));

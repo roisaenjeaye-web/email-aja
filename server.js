@@ -15,6 +15,8 @@ const auth = require('./src/auth');
 const { findInternshipTargets, findUniversalTargets } = require('./src/finder');
 const { planUniversalCampaign, enrichTargetsWithAi } = require('./src/ai');
 const secretbox = require('./src/secretbox');
+const { emitAuthAudit } = require('./src/roisAudit');
+const { verifySsoToken } = require('./src/ssoHandoff');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -524,11 +526,13 @@ app.post('/api/auth/login', async (req, res) => {
 
     const loginLimitKey = `login:${getClientIp(req)}:${email}`;
     if (authRateLimited(loginLimitKey, 15)) {
+      emitAuthAudit({ userEmail: email, userRole: 'unknown', eventType: 'lockout', ipAddress: getClientIp(req), userAgent: req.get('user-agent') || '' }).catch(() => {});
       return res.status(429).json({ ok: false, error: 'Terlalu banyak percobaan login. Coba lagi dalam 15 menit.' });
     }
 
     const userRow = await db.findUserByEmail(email);
     if (!userRow) {
+      emitAuthAudit({ userEmail: email, userRole: 'unknown', eventType: 'login_failed', ipAddress: getClientIp(req), userAgent: req.get('user-agent') || '' }).catch(() => {});
       return res.status(401).json({ ok: false, error: 'Email atau password salah.' });
     }
     if (userRow.is_active === 0) {
@@ -538,6 +542,7 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(401).json({ ok: false, error: 'Akun ini terdaftar lewat Google. Silakan klik Masuk dengan Google.' });
     }
     if (!(await auth.verifyPassword(password, userRow.password_hash))) {
+      emitAuthAudit({ userEmail: email, userRole: userRow.role || 'user', eventType: 'login_failed', ipAddress: getClientIp(req), userAgent: req.get('user-agent') || '' }).catch(() => {});
       return res.status(401).json({ ok: false, error: 'Email atau password salah.' });
     }
 
@@ -546,6 +551,7 @@ app.post('/api/auth/login', async (req, res) => {
     req.user = user;
     resetAuthRateLimit(loginLimitKey);
     audit(req, 'login', 'Login via email/password');
+    emitAuthAudit({ userEmail: user.email, userRole: user.role || 'user', eventType: 'login_success', ipAddress: getClientIp(req), userAgent: req.get('user-agent') || '' }).catch(() => {});
     res.json({ ok: true, user });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message || 'Gagal login.' });
@@ -553,7 +559,10 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 app.post('/api/auth/logout', (req, res) => {
-  if (req.user) audit(req, 'logout', 'Logout');
+  if (req.user) {
+    audit(req, 'logout', 'Logout');
+    emitAuthAudit({ userEmail: req.user.email, userRole: req.user.role || 'user', eventType: 'logout', ipAddress: getClientIp(req), userAgent: req.get('user-agent') || '' }).catch(() => {});
+  }
   auth.clearSessionCookie(req, res);
   res.json({ ok: true });
 });
@@ -652,6 +661,7 @@ app.get('/api/auth/google/callback', async (req, res) => {
     auth.setSessionCookie(req, res, user);
     req.user = user;
     audit(req, 'login_google', `Login via Google (${gUser.email})`);
+    emitAuthAudit({ userEmail: user.email || gUser.email, userRole: user.role || 'user', eventType: 'login_success', ipAddress: getClientIp(req), userAgent: req.get('user-agent') || '', meta: { provider: 'google' } }).catch(() => {});
     res.redirect('/');
   } catch (err) {
     res.redirect(`/?authError=${encodeURIComponent(err.message || 'google_failed')}`);
@@ -1161,6 +1171,9 @@ app.get('/api/db/status', (_, res) => {
 });
 
 app.post('/api/db/connect', async (req, res) => {
+  if (db.isConnected() && (!req.user || req.user.role !== 'admin')) {
+    return res.status(403).json({ ok: false, error: 'Hanya Admin yang boleh mengubah konfigurasi TiDB.' });
+  }
   try {
     const { host, port, user, password, database, ssl, saveEnv } = req.body || {};
     await db.connect({ host, port, user, password, database, ssl });
@@ -1411,6 +1424,115 @@ app.get('/api/admin/jobs/:id/logs', requireAdmin, async (req, res) => {
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
+});
+
+
+// RFC-001 Cryptographic SSO v1 Consumer (atomic anti-replay, mapped admin only)
+app.get('/auth/sso', async (req, res) => {
+  res.set('Cache-Control', 'no-store, private');
+  try {
+    const token = String(req.query.token || '').trim();
+    const secret = String(process.env.SSO_SHARED_SECRET || '').trim();
+    const mappedEmail = String(process.env.SSO_MAPPED_ADMIN_EMAIL || '').trim().toLowerCase();
+    const claims = verifySsoToken(token, { secret, expectedAud: process.env.APP_SSO_AUDIENCE || 'email-aja' });
+    if (!mappedEmail || String(claims.sub || '').trim().toLowerCase() !== mappedEmail) {
+      return res.status(403).send('SSO subject not mapped to local admin');
+    }
+    if (!db.isConnected()) return res.status(503).send('Database unavailable');
+    const fresh = await db.consumeSsoNonce(claims.jti);
+    if (!fresh) return res.status(401).send('SSO token replay detected');
+    const user = await db.findUserByEmail(mappedEmail);
+    if (!user || user.role !== 'admin' || user.is_active === 0) {
+      return res.status(403).send('Mapped admin account not available');
+    }
+    auth.setSessionCookie(req, res, await db.findUserById(user.id));
+    emitAuthAudit({ userEmail: mappedEmail, userRole: 'admin', eventType: 'sso_handoff', ipAddress: getClientIp(req), userAgent: req.get('user-agent') || '', meta: { jti: claims.jti } }).catch(() => {});
+    return res.redirect('/');
+  } catch (err) {
+    return res.status(401).send(err && err.message ? err.message : 'Unauthorized');
+  }
+});
+
+// RFC-001 Serverless-Safe Chunked Campaign Endpoints (TiDB-backed state machine)
+app.post('/api/campaigns', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  if (!db.isConnected()) return res.status(400).json({ ok: false, error: 'Database TiDB belum terhubung.' });
+  try {
+    const rawPoolMeta = JSON.stringify({
+      accounts: Array.isArray(req.body?.smtpPool) ? req.body.smtpPool : [],
+      dryRun: Boolean(req.body?.dryRun),
+    });
+    const storedPool = (typeof secretbox.encrypt === 'function')
+      ? ('enc:' + secretbox.encrypt(rawPoolMeta))
+      : rawPoolMeta;
+    const camp = await db.createCampaign({
+      userId: req.user.id,
+      subject: req.body?.subject || '',
+      bodyText: req.body?.bodyText || '',
+      bodyHtml: req.body?.bodyHtml || '',
+      smtpPoolJson: storedPool,
+      delayMs: Number(req.body?.delayMs || 1500),
+      recipients: Array.isArray(req.body?.recipients) ? req.body.recipients : [],
+    });
+    res.json({ ok: true, campaign: camp });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+
+app.get('/api/campaigns/active', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  if (!db.isConnected()) return res.json({ ok: true, campaign: null });
+  try {
+    const camp = await db.getActiveCampaign(req.user.id);
+    if (camp) delete camp.smtp_pool_json;
+    res.json({ ok: true, campaign: camp });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/campaigns/:id/pause', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  await db.setCampaignStatus(Number(req.params.id), req.user.id, 'paused');
+  res.json({ ok: true, status: 'paused' });
+});
+
+app.post('/api/campaigns/:id/resume', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  await db.setCampaignStatus(Number(req.params.id), req.user.id, 'running');
+  res.json({ ok: true, status: 'running' });
+});
+
+app.get('/api/campaigns/:id', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  const camp = await db.getCampaign(Number(req.params.id), req.user.id);
+  if (!camp) return res.status(404).json({ ok: false, error: 'Campaign not found' });
+  const remaining = await db.countRemainingRecipients(camp.id);
+  res.json({ ok: true, campaign: { ...camp, remaining } });
+});
+
+app.post('/api/campaigns/:id/tick', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  try {
+    const result = await mailerJob.tickCampaign({ userId: req.user.id, campaignId: Number(req.params.id), maxBatch: 3, budgetMs: 8000 });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/campaigns/:id/cancel', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  await db.setCampaignStatus(Number(req.params.id), req.user.id, 'cancelled');
+  res.json({ ok: true, status: 'cancelled' });
+});
+
+app.post('/api/campaigns/:id/retry-failed', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  const retried = await db.retryFailedRecipients(Number(req.params.id), req.user.id);
+  res.json({ ok: true, retried });
 });
 
 app.get('/api/health', (_, res) => {

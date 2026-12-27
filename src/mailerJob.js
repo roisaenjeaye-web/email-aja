@@ -1,3 +1,4 @@
+const secretbox = require('./secretbox');
 const fs = require('fs');
 const { createTransporter } = require('./smtp');
 const { renderTemplate, textToSimpleHtml } = require('./template');
@@ -402,6 +403,102 @@ class MailerJobManager {
       for (const slot of senderSlots) closeSlot(slot);
       cleanupFiles(attachments);
     }
+  }
+
+
+  async tickCampaign({ userId, campaignId, maxBatch = 3, budgetMs = 8000 }) {
+    const started = Date.now();
+    const camp = await db.getCampaign(campaignId, userId);
+    if (!camp) return { ok: false, status: 'not_found', processed: 0, remaining: 0, batchLogs: [] };
+    if (camp.status !== 'running') {
+      const remaining = await db.countRemainingRecipients(campaignId);
+      return { ok: true, status: camp.status, processed: 0, remaining, sent: camp.sent_count, failed: camp.failed_count, total: camp.total_count, batchLogs: [] };
+    }
+
+    let meta = { accounts: [], dryRun: false };
+    try {
+      let rawStr = camp.smtp_pool_json || '[]';
+      if (typeof rawStr === 'string' && rawStr.startsWith('enc:') && typeof secretbox.decrypt === 'function') {
+        rawStr = secretbox.decrypt(rawStr.slice(4));
+      } else if (typeof rawStr === 'string' && typeof secretbox.decryptString === 'function' && secretbox.isEncrypted?.(rawStr)) {
+        rawStr = secretbox.decryptString(rawStr);
+      }
+      const parsed = JSON.parse(rawStr);
+      if (Array.isArray(parsed)) meta.accounts = parsed;
+      else if (parsed && typeof parsed === 'object') {
+        meta.accounts = Array.isArray(parsed.accounts) ? parsed.accounts : [];
+        meta.dryRun = Boolean(parsed.dryRun);
+      }
+    } catch { meta = { accounts: [], dryRun: false }; }
+
+    const pool = meta.accounts;
+    const isDryRun = meta.dryRun;
+    const claimed = await db.claimCampaignRecipients(campaignId, Math.min(3, maxBatch));
+    let processed = 0;
+    const batchLogs = [];
+
+    for (let i = 0; i < claimed.length; i++) {
+      const r = claimed[i];
+      if (Date.now() - started >= budgetMs) {
+        await db.releaseCampaignRecipient(r.id);
+        continue;
+      }
+      const fresh = await db.getCampaign(campaignId, userId);
+      if (!fresh || fresh.status !== 'running') {
+        await db.releaseCampaignRecipient(r.id);
+        continue;
+      }
+      if (isDryRun) {
+        await db.markCampaignRecipient(r.id, campaignId, 'sent', 'Simulasi (Dry Run)');
+        batchLogs.push({ id: r.id, email: r.email, name: r.name || '', company: r.company || '', status: 'sent', message: 'Simulasi (Dry Run)' });
+        processed++;
+        continue;
+      }
+      if (!pool.length) {
+        await db.markCampaignRecipient(r.id, campaignId, 'failed', 'SMTP pool kosong');
+        batchLogs.push({ id: r.id, email: r.email, name: r.name || '', company: r.company || '', status: 'failed', message: 'SMTP pool kosong' });
+        processed++;
+        continue;
+      }
+      const account = pool[(Number(camp.sent_count || 0) + i) % pool.length];
+      try {
+        const transporter = createTransporter(account);
+        const vars = { email: r.email, name: r.name || '', company: r.company || '' };
+        const subj = renderTemplate(camp.subject || '', vars);
+        const text = renderTemplate(camp.body_text || '', vars);
+        const html = camp.body_html ? renderTemplate(camp.body_html, vars) : textToSimpleHtml(text);
+        await transporter.sendMail({ from: formatFrom(account), to: r.email, subject: subj, text, html });
+        await db.markCampaignRecipient(r.id, campaignId, 'sent', null);
+        batchLogs.push({ id: r.id, email: r.email, name: r.name || '', company: r.company || '', status: 'sent', message: `Terkirim via ${account.fromEmail || account.user || 'SMTP'}` });
+      } catch (err) {
+        const msg = err && err.message ? err.message : 'send_error';
+        await db.markCampaignRecipient(r.id, campaignId, 'failed', msg);
+        batchLogs.push({ id: r.id, email: r.email, name: r.name || '', company: r.company || '', status: 'failed', message: msg });
+      }
+      processed++;
+      const delay = Math.min(2500, Math.max(0, Number(camp.delay_ms) || 0));
+      if (i < claimed.length - 1 && delay > 0 && (Date.now() - started + delay) < budgetMs) {
+        await sleep(delay);
+      }
+    }
+
+    const remaining = await db.countRemainingRecipients(campaignId);
+    const updated = await db.getCampaign(campaignId, userId);
+    let finalStatus = updated ? updated.status : camp.status;
+    if (remaining === 0 && finalStatus === 'running') {
+      await db.setCampaignStatus(campaignId, userId, 'completed');
+      finalStatus = 'completed';
+    }
+    return {
+      ok: true,
+      processed,
+      remaining,
+      status: finalStatus,
+      sent: updated ? updated.sent_count : 0,
+      failed: updated ? updated.failed_count : 0,
+      total: updated ? updated.total_count : camp.total_count,
+      batchLogs,
+    };
   }
 }
 
