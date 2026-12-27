@@ -16,6 +16,7 @@ const { findInternshipTargets, findUniversalTargets } = require('./src/finder');
 const { planUniversalCampaign, enrichTargetsWithAi } = require('./src/ai');
 const secretbox = require('./src/secretbox');
 const { emitAuthAudit } = require('./src/roisAudit');
+const { verifySsoToken } = require('./src/ssoHandoff');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -1170,6 +1171,9 @@ app.get('/api/db/status', (_, res) => {
 });
 
 app.post('/api/db/connect', async (req, res) => {
+  if (db.isConnected() && (!req.user || req.user.role !== 'admin')) {
+    return res.status(403).json({ ok: false, error: 'Hanya Admin yang boleh mengubah konfigurasi TiDB.' });
+  }
   try {
     const { host, port, user, password, database, ssl, saveEnv } = req.body || {};
     await db.connect({ host, port, user, password, database, ssl });
@@ -1420,6 +1424,83 @@ app.get('/api/admin/jobs/:id/logs', requireAdmin, async (req, res) => {
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
+});
+
+
+// RFC-001 Cryptographic SSO v1 Consumer (atomic anti-replay, mapped admin only)
+app.get('/auth/sso', async (req, res) => {
+  res.set('Cache-Control', 'no-store, private');
+  try {
+    const token = String(req.query.token || '').trim();
+    const secret = String(process.env.SSO_SHARED_SECRET || '').trim();
+    const mappedEmail = String(process.env.SSO_MAPPED_ADMIN_EMAIL || '').trim().toLowerCase();
+    const claims = verifySsoToken(token, { secret, expectedAud: process.env.APP_SSO_AUDIENCE || 'email-aja' });
+    if (!mappedEmail || String(claims.sub || '').trim().toLowerCase() !== mappedEmail) {
+      return res.status(403).send('SSO subject not mapped to local admin');
+    }
+    if (!db.isConnected()) return res.status(503).send('Database unavailable');
+    const fresh = await db.consumeSsoNonce(claims.jti);
+    if (!fresh) return res.status(401).send('SSO token replay detected');
+    const user = await db.findUserByEmail(mappedEmail);
+    if (!user || user.role !== 'admin' || user.is_active === 0) {
+      return res.status(403).send('Mapped admin account not available');
+    }
+    auth.setSessionCookie(req, res, await db.findUserById(user.id));
+    emitAuthAudit({ userEmail: mappedEmail, userRole: 'admin', eventType: 'sso_handoff', ipAddress: getClientIp(req), userAgent: req.get('user-agent') || '', meta: { jti: claims.jti } }).catch(() => {});
+    return res.redirect('/');
+  } catch (err) {
+    return res.status(401).send(err && err.message ? err.message : 'Unauthorized');
+  }
+});
+
+// RFC-001 Serverless-Safe Chunked Campaign Endpoints (TiDB-backed state machine)
+app.post('/api/campaigns', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  if (!db.isConnected()) return res.status(400).json({ ok: false, error: 'Database TiDB belum terhubung.' });
+  try {
+    const camp = await db.createCampaign({
+      userId: req.user.id,
+      subject: req.body?.subject || '',
+      bodyText: req.body?.bodyText || '',
+      bodyHtml: req.body?.bodyHtml || '',
+      smtpPoolJson: Array.isArray(req.body?.smtpPool) ? req.body.smtpPool : [],
+      delayMs: Number(req.body?.delayMs || 1500),
+      recipients: Array.isArray(req.body?.recipients) ? req.body.recipients : [],
+    });
+    res.json({ ok: true, campaign: camp });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/campaigns/:id', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  const camp = await db.getCampaign(Number(req.params.id), req.user.id);
+  if (!camp) return res.status(404).json({ ok: false, error: 'Campaign not found' });
+  const remaining = await db.countRemainingRecipients(camp.id);
+  res.json({ ok: true, campaign: { ...camp, remaining } });
+});
+
+app.post('/api/campaigns/:id/tick', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  try {
+    const result = await mailerJob.tickCampaign({ userId: req.user.id, campaignId: Number(req.params.id), maxBatch: 3, budgetMs: 8000 });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/campaigns/:id/cancel', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  await db.setCampaignStatus(Number(req.params.id), req.user.id, 'cancelled');
+  res.json({ ok: true, status: 'cancelled' });
+});
+
+app.post('/api/campaigns/:id/retry-failed', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  const retried = await db.retryFailedRecipients(Number(req.params.id), req.user.id);
+  res.json({ ok: true, retried });
 });
 
 app.get('/api/health', (_, res) => {

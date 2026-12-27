@@ -403,6 +403,70 @@ class MailerJobManager {
       cleanupFiles(attachments);
     }
   }
+
+
+  async tickCampaign({ userId, campaignId, maxBatch = 3, budgetMs = 8000 }) {
+    const started = Date.now();
+    const camp = await db.getCampaign(campaignId, userId);
+    if (!camp) return { ok: false, status: 'not_found', processed: 0, remaining: 0 };
+    if (camp.status !== 'running') {
+      const remaining = await db.countRemainingRecipients(campaignId);
+      return { ok: true, status: camp.status, processed: 0, remaining, sent: camp.sent_count, failed: camp.failed_count };
+    }
+    const pool = (() => { try { return JSON.parse(camp.smtp_pool_json || '[]'); } catch { return []; } })();
+    const claimed = await db.claimCampaignRecipients(campaignId, Math.min(3, maxBatch));
+    let processed = 0;
+    for (let i = 0; i < claimed.length; i++) {
+      const r = claimed[i];
+      if (Date.now() - started >= budgetMs) {
+        await db.releaseCampaignRecipient(r.id);
+        continue;
+      }
+      const fresh = await db.getCampaign(campaignId, userId);
+      if (!fresh || fresh.status !== 'running') {
+        await db.releaseCampaignRecipient(r.id);
+        continue;
+      }
+      if (!pool.length) {
+        await db.markCampaignRecipient(r.id, campaignId, 'failed', 'SMTP pool kosong');
+        processed++;
+        continue;
+      }
+      const account = pool[(Number(camp.sent_count || 0) + i) % pool.length];
+      try {
+        const transporter = createTransporter(account);
+        const vars = { email: r.email, name: r.name || '', company: r.company || '' };
+        const subj = renderTemplate(camp.subject || '', vars);
+        const text = renderTemplate(camp.body_text || '', vars);
+        const html = camp.body_html ? renderTemplate(camp.body_html, vars) : textToSimpleHtml(text);
+        await transporter.sendMail({ from: formatFrom(account), to: r.email, subject: subj, text, html });
+        await db.markCampaignRecipient(r.id, campaignId, 'sent', null);
+      } catch (err) {
+        await db.markCampaignRecipient(r.id, campaignId, 'failed', err && err.message ? err.message : 'send_error');
+      }
+      processed++;
+      const delay = Math.min(2500, Math.max(0, Number(camp.delay_ms) || 0));
+      if (i < claimed.length - 1 && delay > 0 && (Date.now() - started + delay) < budgetMs) {
+        await sleep(delay);
+      }
+    }
+    const remaining = await db.countRemainingRecipients(campaignId);
+    const updated = await db.getCampaign(campaignId, userId);
+    let finalStatus = updated ? updated.status : camp.status;
+    if (remaining === 0 && finalStatus === 'running') {
+      await db.setCampaignStatus(campaignId, userId, 'completed');
+      finalStatus = 'completed';
+    }
+    return {
+      ok: true,
+      processed,
+      remaining,
+      status: finalStatus,
+      sent: updated ? updated.sent_count : 0,
+      failed: updated ? updated.failed_count : 0,
+    };
+  }
+
 }
 
 module.exports = new MailerJobManager();

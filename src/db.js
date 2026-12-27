@@ -273,6 +273,47 @@ class TiDBStore {
       )
     `);
 
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS sso_consumed_nonces (
+        jti CHAR(36) PRIMARY KEY,
+        consumed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS campaigns (
+        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        subject VARCHAR(255) NOT NULL DEFAULT '',
+        body_text MEDIUMTEXT,
+        body_html MEDIUMTEXT,
+        smtp_pool_json MEDIUMTEXT,
+        delay_ms INT NOT NULL DEFAULT 1500,
+        status ENUM('draft','running','paused','cancelled','completed') NOT NULL DEFAULT 'draft',
+        total_count INT NOT NULL DEFAULT 0,
+        sent_count INT NOT NULL DEFAULT 0,
+        failed_count INT NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_camp_user (user_id, status)
+      )
+    `);
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS campaign_recipients (
+        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        campaign_id BIGINT UNSIGNED NOT NULL,
+        email VARCHAR(191) NOT NULL,
+        name VARCHAR(191) NULL,
+        company VARCHAR(191) NULL,
+        status ENUM('pending','processing','sent','failed') NOT NULL DEFAULT 'pending',
+        attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+        last_error VARCHAR(500) NULL,
+        locked_at TIMESTAMP NULL,
+        sent_at TIMESTAMP NULL,
+        INDEX idx_cr_claim (campaign_id, status, id)
+      )
+    `);
+
+
     // Safe additive migrations for existing deployments
     await this.pool.query("ALTER TABLE users ADD COLUMN role VARCHAR(32) NOT NULL DEFAULT 'user'").catch(() => { });
     await this.pool.query('ALTER TABLE users ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1').catch(() => { });
@@ -744,6 +785,101 @@ class TiDBStore {
     );
     return rows;
   }
+
+
+  async consumeSsoNonce(jti) {
+    if (!this.pool) throw new Error('Database not connected');
+    try {
+      await this.pool.query('INSERT INTO sso_consumed_nonces (jti) VALUES (?)', [String(jti)]);
+      return true;
+    } catch (err) {
+      if (err && (err.code === 'ER_DUP_ENTRY' || err.errno === 1062)) return false;
+      throw err;
+    }
+  }
+
+  async createCampaign({ userId, subject, bodyText, bodyHtml, smtpPoolJson, delayMs = 1500, recipients = [] }) {
+    if (!this.pool) throw new Error('Database not connected');
+    const [res] = await this.pool.query(
+      `INSERT INTO campaigns (user_id, subject, body_text, body_html, smtp_pool_json, delay_ms, status, total_count)
+       VALUES (?, ?, ?, ?, ?, ?, 'running', ?)`,
+      [userId, String(subject || '').slice(0, 255), String(bodyText || ''), String(bodyHtml || ''),
+       JSON.stringify(smtpPoolJson || []), Math.max(0, Number(delayMs) || 1500), recipients.length]
+    );
+    const campaignId = res.insertId;
+    if (recipients.length) {
+      const vals = recipients.map((r) => [campaignId, String(r.email || '').trim(), r.name || null, r.company || null]);
+      await this.pool.query('INSERT INTO campaign_recipients (campaign_id, email, name, company) VALUES ?', [vals]);
+    }
+    return this.getCampaign(campaignId, userId);
+  }
+
+  async getCampaign(campaignId, userId) {
+    if (!this.pool) return null;
+    const [rows] = await this.pool.query('SELECT * FROM campaigns WHERE id = ? AND user_id = ? LIMIT 1', [campaignId, userId]);
+    return rows[0] || null;
+  }
+
+  async setCampaignStatus(campaignId, userId, status) {
+    if (!this.pool) throw new Error('Database not connected');
+    await this.pool.query('UPDATE campaigns SET status = ? WHERE id = ? AND user_id = ?', [status, campaignId, userId]);
+  }
+
+  async claimCampaignRecipients(campaignId, limit = 3) {
+    if (!this.pool) throw new Error('Database not connected');
+    const lim = Math.max(1, Math.min(3, Number(limit) || 3));
+    const [rows] = await this.pool.query(
+      "SELECT * FROM campaign_recipients WHERE campaign_id = ? AND status = 'pending' ORDER BY id ASC LIMIT ?",
+      [campaignId, lim]
+    );
+    const claimed = [];
+    for (const r of rows) {
+      const [u] = await this.pool.query(
+        "UPDATE campaign_recipients SET status = 'processing', attempts = attempts + 1, locked_at = NOW() WHERE id = ? AND status = 'pending'",
+        [r.id]
+      );
+      if (u.affectedRows === 1) claimed.push(r);
+    }
+    return claimed;
+  }
+
+  async releaseCampaignRecipient(id) {
+    await this.pool.query("UPDATE campaign_recipients SET status = 'pending', locked_at = NULL WHERE id = ? AND status = 'processing'", [id]);
+  }
+
+  async markCampaignRecipient(id, campaignId, status, errorMsg = null) {
+    await this.pool.query(
+      "UPDATE campaign_recipients SET status = ?, last_error = ?, sent_at = IF(?='sent', NOW(), sent_at), locked_at = NULL WHERE id = ?",
+      [status, errorMsg ? String(errorMsg).slice(0, 500) : null, status, id]
+    );
+    if (status === 'sent') {
+      await this.pool.query('UPDATE campaigns SET sent_count = sent_count + 1 WHERE id = ?', [campaignId]);
+    } else if (status === 'failed') {
+      await this.pool.query('UPDATE campaigns SET failed_count = failed_count + 1 WHERE id = ?', [campaignId]);
+    }
+  }
+
+  async retryFailedRecipients(campaignId, userId) {
+    const camp = await this.getCampaign(campaignId, userId);
+    if (!camp) return 0;
+    const [u] = await this.pool.query(
+      "UPDATE campaign_recipients SET status = 'pending', last_error = NULL, locked_at = NULL WHERE campaign_id = ? AND status = 'failed'",
+      [campaignId]
+    );
+    if (u.affectedRows > 0) {
+      await this.pool.query("UPDATE campaigns SET status = 'running', failed_count = GREATEST(0, failed_count - ?) WHERE id = ?", [u.affectedRows, campaignId]);
+    }
+    return u.affectedRows;
+  }
+
+  async countRemainingRecipients(campaignId) {
+    const [rows] = await this.pool.query(
+      "SELECT COUNT(*) AS cnt FROM campaign_recipients WHERE campaign_id = ? AND status IN ('pending','processing')",
+      [campaignId]
+    );
+    return Number(rows[0]?.cnt || 0);
+  }
+
 }
 
 module.exports = new TiDBStore();
