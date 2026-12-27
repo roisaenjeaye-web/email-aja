@@ -1,6 +1,6 @@
 /*
  * Email Aja — Styled with NovaPay Design System (templatemo-623-novapay)
- * Dark slate base (#0F1319) + Sky-blue accent (#4A9EE8)
+ * Dark slate base (#09090b) + Sky-blue accent (#6366f1)
  * Display font: Outfit | Body font: DM Sans
  * Mobile-first responsive breakpoints + PWA standalone support
  */
@@ -12,26 +12,30 @@
 }
 
 :root {
-  --bg: #0F1319;
-  --bg2: #141920;
-  --bg3: #1A2130;
-  --bg4: #1E2838;
-  --sky: #4A9EE8;
-  --sky2: #7EC8F0;
-  --sky3: #2A6AAA;
-  --sky4: #0D2A44;
-  --text: #E4EEF8;
-  --text2: #8AAEC8;
-  --text3: #506070;
-  --border: #1E3050;
-  --border2: #2A4060;
-  --green: #3DCC8E;
-  --red: #E85A5A;
+  --bg: var(--rois-bg, #09090b);
+  --bg2: var(--rois-surface-1, #111114);
+  --bg3: var(--rois-surface-2, #18181b);
+  --bg4: var(--rois-surface-3, #222227);
+  --sky: var(--rois-accent, #6366f1);
+  --sky2: var(--rois-accent-2, #818cf8);
+  --sky3: #4f46e5;
+  --sky4: var(--rois-accent-bg, rgba(99, 102, 241, 0.14));
+  --text: var(--rois-text, #f4f4f5);
+  --text2: var(--rois-text-muted, #a1a1aa);
+  --text3: var(--rois-text-subtle, #71717a);
+  --border: var(--rois-border, rgba(255, 255, 255, 0.08));
+  --border2: var(--rois-border-strong, rgba(255, 255, 255, 0.16));
+  --green: var(--rois-ok, #10b981);
+  --red: var(--rois-danger, #ef4444);
   --nav-h: 66px;
   --sidebar-w: 252px;
   --sidebar-w-min: 76px;
   --silk: cubic-bezier(0.16, 1, 0.3, 1);
-  --radius: 14px;
+  --radius: 12px;
+}
+
+[data-theme="light"] {
+  --sky3: #4338ca;
 }
 
 html {
@@ -40,9 +44,9 @@ html {
 
 body {
   margin: 0;
-  font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+  font-family: var(--rois-font-sans);
   background-color: var(--bg);
-  background-image: linear-gradient(180deg, rgba(74, 158, 232, 0.06) 0%, transparent 320px);
+  background-image: linear-gradient(180deg, rgba(99, 102, 241, 0.12) 0%, transparent 320px);
   background-repeat: no-repeat;
   color: var(--text);
   font-size: 15px;
@@ -61,7 +65,7 @@ body {
   z-index: 100;
   display: flex;
   flex-direction: column;
-  background: #0D1117;
+  background: var(--bg2);
   border-right: 1px solid var(--border);
   contain: layout style;
 }
@@ -82,7 +86,7 @@ body {
   gap: 10px;
   text-decoration: none;
   color: var(--text);
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--rois-font-sans);
   font-weight: 800;
   font-size: 1.15rem;
   letter-spacing: -0.02em;
@@ -97,7 +101,7 @@ body {
   background: linear-gradient(135deg, var(--sky), var(--sky3));
   display: grid;
   place-items: center;
-  box-shadow: 0 4px 16px rgba(74, 158, 232, 0.35);
+  box-shadow: 0 4px 16px rgba(99, 102, 241, 0.42);
   flex-shrink: 0;
 }
 
@@ -172,13 +176,13 @@ body {
 
 .sb-link:hover {
   color: var(--text);
-  background: rgba(74, 158, 232, 0.09);
+  background: rgba(99, 102, 241, 0.09);
 }
 
 .sb-link.active {
   color: var(--sky2);
-  background: linear-gradient(135deg, rgba(74, 158, 232, 0.2), rgba(74, 158, 232, 0.05));
-  border-color: rgba(74, 158, 232, 0.4);
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.2), rgba(99, 102, 241, 0.05));
+  border-color: rgba(99, 102, 241, 0.4);
 }
 
 .sb-foot {
@@ -213,7 +217,7 @@ body {
 }
 
 .sb-foot .account-name {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--rois-font-sans);
   font-weight: 700;
   font-size: 0.86rem;
   white-space: nowrap;
@@ -327,7 +331,7 @@ body {
   justify-content: space-between;
   gap: 12px;
   padding: 0 20px;
-  background: #0F1319;
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
   contain: layout style;
 }
@@ -341,7 +345,7 @@ body {
 
 #pageTitle {
   margin: 0;
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--rois-font-sans);
   font-size: 1.05rem;
   font-weight: 700;
   white-space: nowrap;
@@ -425,7 +429,7 @@ body {
 
 .quick-card h3 {
   margin: 0;
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--rois-font-sans);
   font-size: 0.98rem;
 }
 
@@ -441,7 +445,7 @@ body {
   border-radius: 11px;
   display: grid;
   place-items: center;
-  background: linear-gradient(135deg, rgba(74, 158, 232, 0.24), rgba(74, 158, 232, 0.06));
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.24), rgba(99, 102, 241, 0.12));
   color: var(--sky2);
 }
 
@@ -460,7 +464,7 @@ body {
 
 .stat-num {
   display: block;
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--rois-font-sans);
   font-size: 1.6rem;
   font-weight: 800;
   color: var(--sky2);
@@ -493,7 +497,7 @@ body.logged-out .topbar {
 
 .hero-strip h1 {
   margin: 0;
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--rois-font-sans);
   font-size: clamp(1.5rem, 3vw, 2rem);
   font-weight: 800;
   letter-spacing: -0.02em;
@@ -535,8 +539,8 @@ body.logged-out .topbar {
 }
 
 .card-ai {
-  border-color: rgba(74, 158, 232, 0.55);
-  box-shadow: 0 12px 36px rgba(74, 158, 232, 0.12);
+  border-color: rgba(99, 102, 241, 0.55);
+  box-shadow: 0 12px 36px rgba(99, 102, 241, 0.12);
 }
 
 .card-full {
@@ -554,7 +558,7 @@ body.logged-out .topbar {
 
 .card-header h2 {
   margin: 0;
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--rois-font-sans);
   font-size: 1.12rem;
   font-weight: 700;
   color: var(--text);
@@ -626,7 +630,7 @@ select:focus,
 textarea:focus {
   outline: none;
   border-color: var(--sky);
-  box-shadow: 0 0 0 3px rgba(74, 158, 232, 0.18);
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.18);
 }
 
 .hint {
@@ -681,7 +685,7 @@ textarea:focus {
   min-height: 42px;
   border-radius: 10px;
   border: 1px solid transparent;
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--rois-font-sans);
   font-weight: 600;
   font-size: 0.88rem;
   cursor: pointer;
@@ -700,7 +704,7 @@ textarea:focus {
 .btn-primary {
   background: linear-gradient(135deg, var(--sky), var(--sky3));
   color: #fff;
-  box-shadow: 0 4px 16px rgba(74, 158, 232, 0.28);
+  box-shadow: 0 4px 16px rgba(99, 102, 241, 0.28);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -1037,7 +1041,7 @@ th {
   border-radius: 8px;
   background: transparent;
   color: var(--text2);
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--rois-font-sans);
   font-weight: 600;
   font-size: 0.9rem;
   cursor: pointer;
@@ -1068,7 +1072,7 @@ th {
 .btn-google {
   width: 100%;
   background: #fff;
-  color: #0F1319;
+  color: #ffffff;
   border: 1px solid #d1d5db;
   font-weight: 700;
 }
@@ -1104,7 +1108,7 @@ th {
   background: linear-gradient(135deg, var(--sky), var(--sky3));
   display: grid;
   place-items: center;
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--rois-font-sans);
   font-weight: 800;
   color: #fff;
   overflow: hidden;
@@ -1129,3 +1133,8 @@ th {
   margin-bottom: 10px;
   border: 1px solid var(--rois-accent-border, #6366f1);
 }
+
+/* rois-polish-v2: unified specular depth & tabular numbers */
+body { background-image: var(--rois-ambient-bg); background-attachment: fixed; }
+.card, .panel, .stat-card { box-shadow: var(--rois-shadow-card); }
+.stat-val, .kpi-val, code, pre { font-family: var(--rois-font-mono); font-variant-numeric: tabular-nums; }
