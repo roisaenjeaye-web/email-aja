@@ -880,6 +880,31 @@ class TiDBStore {
     return Number(rows[0]?.cnt || 0);
   }
 
+
+
+  async getCampaignRecipients(campaignId, limit = 150) {
+    if (!this.pool) return [];
+    const lim = Math.max(1, Math.min(500, Number(limit) || 150));
+    const [rows] = await this.pool.query(
+      "SELECT id, email, name, company, status, last_error, sent_at FROM campaign_recipients WHERE campaign_id = ? ORDER BY id ASC LIMIT ?",
+      [campaignId, lim]
+    );
+    return rows;
+  }
+
+  async getActiveCampaign(userId) {
+    if (!this.pool) return null;
+    const [rows] = await this.pool.query(
+      "SELECT * FROM campaigns WHERE user_id = ? AND status IN ('running','paused') ORDER BY id DESC LIMIT 1",
+      [userId]
+    );
+    const camp = rows[0];
+    if (!camp) return null;
+    const remaining = await this.countRemainingRecipients(camp.id);
+    const logs = await this.getCampaignRecipients(camp.id, 150);
+    return { ...camp, remaining, logs };
+  }
+
 }
 
 module.exports = new TiDBStore();

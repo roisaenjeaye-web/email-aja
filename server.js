@@ -1458,12 +1458,19 @@ app.post('/api/campaigns', async (req, res) => {
   if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
   if (!db.isConnected()) return res.status(400).json({ ok: false, error: 'Database TiDB belum terhubung.' });
   try {
+    const rawPoolMeta = JSON.stringify({
+      accounts: Array.isArray(req.body?.smtpPool) ? req.body.smtpPool : [],
+      dryRun: Boolean(req.body?.dryRun),
+    });
+    const storedPool = (typeof secretbox.encrypt === 'function')
+      ? ('enc:' + secretbox.encrypt(rawPoolMeta))
+      : rawPoolMeta;
     const camp = await db.createCampaign({
       userId: req.user.id,
       subject: req.body?.subject || '',
       bodyText: req.body?.bodyText || '',
       bodyHtml: req.body?.bodyHtml || '',
-      smtpPoolJson: Array.isArray(req.body?.smtpPool) ? req.body.smtpPool : [],
+      smtpPoolJson: storedPool,
       delayMs: Number(req.body?.delayMs || 1500),
       recipients: Array.isArray(req.body?.recipients) ? req.body.recipients : [],
     });
@@ -1471,6 +1478,31 @@ app.post('/api/campaigns', async (req, res) => {
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
+});
+
+
+app.get('/api/campaigns/active', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  if (!db.isConnected()) return res.json({ ok: true, campaign: null });
+  try {
+    const camp = await db.getActiveCampaign(req.user.id);
+    if (camp) delete camp.smtp_pool_json;
+    res.json({ ok: true, campaign: camp });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/campaigns/:id/pause', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  await db.setCampaignStatus(Number(req.params.id), req.user.id, 'paused');
+  res.json({ ok: true, status: 'paused' });
+});
+
+app.post('/api/campaigns/:id/resume', async (req, res) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  await db.setCampaignStatus(Number(req.params.id), req.user.id, 'running');
+  res.json({ ok: true, status: 'running' });
 });
 
 app.get('/api/campaigns/:id', async (req, res) => {

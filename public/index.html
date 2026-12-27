@@ -730,10 +730,18 @@ Hormat saya,
                 <button type="button" id="btnRetryFailed" class="btn btn-ghost">Muat Ulang yg Gagal</button>
                 <button type="button" id="btnExportLogs" class="btn btn-ghost">Export Log CSV</button>
                 <button type="button" id="btnStartSend" class="btn btn-primary">Mulai Kirim Semua</button>
+                <button type="button" id="btnPauseCampaign" class="btn btn-secondary" disabled>Jeda</button>
                 <button type="button" id="btnCancelSend" class="btn btn-danger" disabled>Hentikan</button>
               </div>
             </div>
 
+                        <div id="campaignResumeBanner" class="feedback hidden" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;border:1px solid var(--rois-accent-border,#6366f1);">
+              <span id="campaignResumeText">Ada campaign belum selesai.</span>
+              <div class="inline-actions">
+                <button type="button" id="btnResumeCampaign" class="btn btn-primary">Lanjutkan Campaign</button>
+                <button type="button" id="btnDiscardCampaign" class="btn btn-ghost">Batalkan</button>
+              </div>
+            </div>
             <div id="sendFeedback" class="feedback"></div>
 
             <div class="progress-wrap">
