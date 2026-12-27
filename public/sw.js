@@ -1,6 +1,7 @@
-const CACHE_NAME = 'email-aja-v9';
+const CACHE_NAME = 'email-aja-v10';
 const APP_SHELL = [
   '/',
+  '/css/rois-tokens.css',
   '/styles.css',
   '/app.js',
   '/manifest.json',

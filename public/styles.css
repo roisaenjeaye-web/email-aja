@@ -1116,3 +1116,16 @@ th {
   height: 100%;
   object-fit: cover;
 }
+/* RFC-001 Campaign Resume Banner (hidden works cleanly without inline display:flex override) */
+.hidden {
+  display: none !important;
+}
+.campaign-resume-banner:not(.hidden) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  border: 1px solid var(--rois-accent-border, #6366f1);
+}
