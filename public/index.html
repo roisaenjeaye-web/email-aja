@@ -17,6 +17,7 @@
   <!-- Google Fonts dimuat non-blocking dari app.js (stylesheet eksternal di sini memblokir render). -->
   <!-- Cache-busting: naikkan ?v= di bawah setiap isi styles.css / app.js berubah
        (keduanya di-cache immutable 1 tahun; lihat vercel.json + server.js). -->
+  <link rel="stylesheet" href="/css/rois-tokens.css?v=20261228" />
   <link rel="stylesheet" href="/styles.css?v=1.0.0" />
   <link rel="preload" href="/app.js?v=1.0.1" as="script" />
 </head>
@@ -124,6 +125,13 @@
           <path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6z" />
         </svg>
         <span>Admin</span>
+      </a>
+      <a class="sb-link hidden" id="navRoisCommandLink" href="http://31.58.231.46:8082/command" target="_blank" rel="noopener" title="ROIS Command Center">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" />
+          <rect x="14" y="14" width="7" height="7" /><rect x="3" y="14" width="7" height="7" />
+        </svg>
+        <span>ROIS Command ↗</span>
       </a>
     </nav>
 

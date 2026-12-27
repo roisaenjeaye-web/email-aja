@@ -1573,6 +1573,7 @@ function renderAuthUI() {
   const bar = el('accountBar');
   const adminSec = el('sec-admin');
   const navAdmin = el('navAdminLink');
+  const navRoisCmd = el('navRoisCommandLink');
 
   // Bootstrap hint: no accounts exist yet -> first registration becomes Admin
   const notice = el('authNotice');
@@ -1612,6 +1613,7 @@ function renderAuthUI() {
     el('adminRoleBadge').classList.toggle('hidden', !isAdmin);
     adminSec.classList.toggle('hidden', !isAdmin);
     navAdmin.classList.toggle('hidden', !isAdmin);
+    navRoisCmd.classList.toggle('hidden', !isAdmin);
     if (!isAdmin && state.page === 'admin') navigateTo('home');
 
     el('accountDisplayName').textContent = state.user.name || state.user.email;
