@@ -4,7 +4,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#09090b" />
+  <meta name="theme-color" content="#0a0b0e" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Email Aja" />
@@ -14,12 +15,11 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <!-- Google Fonts dimuat non-blocking dari app.js (stylesheet eksternal di sini memblokir render). -->
-  <!-- Cache-busting: naikkan ?v= di bawah setiap isi styles.css / app.js berubah
-       (keduanya di-cache immutable 1 tahun; lihat vercel.json + server.js). -->
-  <link rel="stylesheet" href="/css/rois-tokens.css?v=20261228v2" />
-  <link rel="stylesheet" href="/styles.css?v=1.2.0" />
-  <link rel="preload" href="/app.js?v=1.2.0" as="script" />
+  <script src="/js/theme-init.js?v=2.0.1"></script>
+  <!-- Cache-busting: naikkan ?v= di bawah setiap isi styles.css / app.js berubah -->
+  <link rel="stylesheet" href="/css/rois-tokens.css?v=20261230v1" />
+  <link rel="stylesheet" href="/styles.css?v=2.0.1" />
+  <link rel="preload" href="/app.js?v=2.0.1" as="script" />
 </head>
 
 <body>
@@ -28,13 +28,13 @@
     <div class="sb-head">
       <a href="#/home" class="nav-brand" title="Email Aja">
         <div class="nav-logo-mark">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.4"
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
             stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 6l8 6 8-6" />
             <rect x="3" y="5" width="18" height="14" rx="3" />
           </svg>
         </div>
-        <span class="brand-text">Email Aja</span>
+        <span class="brand-text">Email <span class="brand-accent">Aja</span></span>
       </a>
       <button type="button" id="btnSidebarToggle" class="sb-toggle" aria-label="Perkecil / perbesar toolbar"
         title="Perkecil / perbesar toolbar">
@@ -147,6 +147,17 @@
           <button type="button" id="btnLogout" class="btn btn-ghost">Keluar</button>
         </div>
       </div>
+      <div class="sb-util-row">
+        <button type="button" class="sb-util-btn" data-action="open-cmd" title="Cari Menu (Ctrl+K)" aria-label="Cari Cepat">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7" /><line x1="20" y1="20" x2="16.65" y2="16.65" /></svg>
+          <span>Cari</span>
+        </button>
+        <button type="button" class="sb-util-btn" data-action="toggle-theme" title="Ganti Tema" aria-label="Ganti Tema">
+          <svg data-theme-sun width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
+          <svg data-theme-moon style="display:none;" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+          <span data-theme-label>Terang</span>
+        </button>
+      </div>
     </div>
   </aside>
   <div class="sb-overlay" id="sidebarOverlay"></div>
@@ -161,90 +172,193 @@
         <h2 id="pageTitle">Home</h2>
       </div>
       <div class="nav-right">
+        <button type="button" class="ea-cmd-trigger" data-action="open-cmd" aria-label="Cari Cepat">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7" /><line x1="20" y1="20" x2="16.65" y2="16.65" /></svg>
+          <span>Cari...</span>
+          <kbd>Ctrl K</kbd>
+        </button>
         <span id="tidbStatusBadge" class="badge">TiDB: Belum Terhubung</span>
         <span id="serverStatus" class="badge">Siap</span>
-        <button type="button" id="btnInstallPwa" class="btn btn-primary hidden"
-          style="min-height:36px;padding:6px 12px;font-size:0.8rem;">Install App</button>
+        <button type="button" id="btnInstallPwa" class="btn btn-secondary hidden"
+          style="min-height:34px;padding:5px 12px;font-size:0.78rem;">Install App</button>
       </div>
     </header>
 
     <div class="app-shell" id="top">
-      <!-- AUTH GATE (SHOWN WHEN NOT LOGGED IN) -->
-      <section id="authGate" class="card auth-gate hidden">
-        <div class="card-header" style="margin-bottom: 12px;">
-          <h2>Masuk ke Email Aja</h2>
-          <span class="chip">Akun &amp; Sinkron TiDB</span>
+      <!-- SPLIT 3D STUDIO AUTH GATE (SHOWN WHEN NOT LOGGED IN) -->
+      <section id="authGate" class="auth-gate hidden" aria-label="Masuk ke Email Aja">
+        <div class="ea-auth-stage">
+          <img src="/media/email-hero.jpg" alt="" class="ea-auth-stage-bg" loading="eager" />
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+            <div class="nav-brand" style="color:#f2f4f8;">
+              <div class="nav-logo-mark">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l8 6 8-6" /><rect x="3" y="5" width="18" height="14" rx="3" /></svg>
+              </div>
+              <span>Email <span class="brand-accent">Aja</span></span>
+            </div>
+            <span class="badge badge-success"><span class="ea-live-dot"></span> AI Outreach Studio</span>
+          </div>
+
+          <div class="ea-stage-canvas" data-3d-scope>
+            <canvas id="eaAuth3D" data-rois-webgl data-shape="toroid" data-mood="calm" aria-label="Model 3D interaktif Email Aja"></canvas>
+            <div class="ea-3d-switcher">
+              <button type="button" data-3d-shape="toroid" data-3d-target="eaAuth3D" class="is-active">Toroid</button>
+              <button type="button" data-3d-shape="crystal" data-3d-target="eaAuth3D">Crystal</button>
+              <button type="button" data-3d-shape="liquid" data-3d-target="eaAuth3D">Liquid</button>
+            </div>
+          </div>
+
+          <div class="ea-auth-stage-copy">
+            <h1>Outreach Cerdas, Pool SMTP Terenkripsi &amp; Pengiriman Chunked.</h1>
+            <p>Riset target otomatis pakai AI, rotasi multi-pengirim AES-256-GCM, dan pengiriman bertahap anti-timeout yang tersinkron di TiDB Cloud.</p>
+          </div>
         </div>
 
-        <div id="authNotice" class="feedback ok hidden"></div>
+        <div class="ea-auth-panel">
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="button" class="btn btn-ghost" data-action="toggle-theme" style="min-height:34px;padding:5px 12px;font-size:0.78rem;">
+              <svg data-theme-sun width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
+              <svg data-theme-moon style="display:none;" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+              <span data-theme-label>Terang</span>
+            </button>
+          </div>
 
-        <div class="auth-tabs">
-          <button type="button" id="tabLogin" class="auth-tab active">Masuk</button>
-          <button type="button" id="tabRegister" class="auth-tab">Daftar Baru</button>
+          <div class="ea-auth-card">
+            <div class="ea-auth-eyebrow">Akses Workspace</div>
+            <h2>Masuk ke Email Aja</h2>
+            <p class="ea-auth-sub">Kelola target, template, dan riwayat campaign tersinkron TiDB.</p>
+
+            <div id="authNotice" class="feedback ok hidden"></div>
+
+            <div class="auth-tabs">
+              <button type="button" id="tabLogin" class="auth-tab active">Masuk</button>
+              <button type="button" id="tabRegister" class="auth-tab">Daftar Baru</button>
+            </div>
+
+            <form id="authForm">
+              <div id="authNameGroup" class="form-group hidden">
+                <label for="authName">Nama Lengkap</label>
+                <input type="text" id="authName" placeholder="Budi Santoso" autocomplete="name" />
+              </div>
+              <div class="form-group">
+                <label for="authEmail">Email</label>
+                <input type="email" id="authEmail" placeholder="kamu@gmail.com" autocomplete="email" required />
+              </div>
+              <div class="form-group">
+                <label for="authPassword">Password</label>
+                <div class="ea-pw-wrap">
+                  <input type="password" id="authPassword" placeholder="Minimal 6 karakter" autocomplete="current-password" required />
+                  <button type="button" class="ea-pw-eye" data-toggle-pw="authPassword" aria-label="Tampilkan password">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+                  </button>
+                </div>
+              </div>
+              <button type="submit" id="btnAuthSubmit" class="btn btn-primary" style="width: 100%;">Masuk</button>
+            </form>
+
+            <div class="divider-or">atau</div>
+
+            <button type="button" id="btnGoogleLogin" class="btn btn-google">
+              <svg width="18" height="18" viewBox="0 0 24 24">
+                <path fill="#EA4335"
+                  d="M12 5c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 1.09 14.97 0 12 0 7.31 0 3.26 2.69 1.29 6.61l3.67 2.85C5.83 6.83 8.66 5 12 5z" />
+                <path fill="#4285F4"
+                  d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.52-1.14 2.8-2.4 3.66l3.71 2.88c2.17-2 3.71-4.95 3.71-8.78z" />
+                <path fill="#FBBC05"
+                  d="M4.96 14.54c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09L1.29 7.51C.47 9.15 0 11 0 12.95s.47 3.8 1.29 5.44l3.67-2.85z" />
+                <path fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.71-2.88c-1.08.72-2.45 1.16-4.22 1.16-3.34 0-6.17-2.24-7.04-5.27l-3.67 2.85C3.26 21.31 7.31 24 12 24z" />
+              </svg>
+              Lanjutkan dengan Google
+            </button>
+
+            <div id="authFeedback" class="feedback"></div>
+          </div>
+
+          <div class="ea-auth-foot">
+            <span>email-aja &bull; Asia/Jakarta</span>
+            <span>Architectural Obsidian</span>
+          </div>
         </div>
-
-        <form id="authForm">
-          <div id="authNameGroup" class="form-group hidden">
-            <label for="authName">Nama Lengkap</label>
-            <input type="text" id="authName" placeholder="Budi Santoso" />
-          </div>
-          <div class="form-group">
-            <label for="authEmail">Email</label>
-            <input type="email" id="authEmail" placeholder="kamu@gmail.com" required />
-          </div>
-          <div class="form-group">
-            <label for="authPassword">Password</label>
-            <input type="password" id="authPassword" placeholder="Minimal 6 karakter" required />
-          </div>
-          <button type="submit" id="btnAuthSubmit" class="btn btn-primary" style="width: 100%;">Masuk</button>
-        </form>
-
-        <div class="divider-or">atau</div>
-
-        <button type="button" id="btnGoogleLogin" class="btn btn-google">
-          <svg width="18" height="18" viewBox="0 0 24 24">
-            <path fill="#EA4335"
-              d="M12 5c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 1.09 14.97 0 12 0 7.31 0 3.26 2.69 1.29 6.61l3.67 2.85C5.83 6.83 8.66 5 12 5z" />
-            <path fill="#4285F4"
-              d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.52-1.14 2.8-2.4 3.66l3.71 2.88c2.17-2 3.71-4.95 3.71-8.78z" />
-            <path fill="#FBBC05"
-              d="M4.96 14.54c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09L1.29 7.51C.47 9.15 0 11 0 12.95s.47 3.8 1.29 5.44l3.67-2.85z" />
-            <path fill="#34A853"
-              d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.71-2.88c-1.08.72-2.45 1.16-4.22 1.16-3.34 0-6.17-2.24-7.04-5.27l-3.67 2.85C3.26 21.31 7.31 24 12 24z" />
-          </svg>
-          Lanjutkan dengan Google
-        </button>
-
-        <div id="authFeedback" class="feedback"></div>
       </section>
 
       <!-- MAIN DASHBOARD (SHOWN WHEN LOGGED IN OR LOCAL NO-DB) -->
       <div id="mainAppContent">
         <!-- ============ PAGE: HOME ============ -->
         <div class="page active" id="page-home" data-page="home">
-          <header class="hero-strip">
-            <div>
-              <h1>Outreach Otomatis <span>Tanpa Batas</span></h1>
-              <p class="subtitle">Riset target pakai AI, rotasi multi-akun pengirim, database TiDB, dan siap
-                di-install di HP maupun Desktop.</p>
+          <header class="ea-studio-hero">
+            <img src="/media/email-hero.jpg" alt="" class="ea-hero-bg" loading="eager" />
+            <div class="ea-hero-sheen" aria-hidden="true"></div>
+            <div class="ea-hero-inner">
+              <div class="ea-hero-copy">
+                <div class="ea-eyebrow"><span class="ea-live-dot"></span> AI Outreach Workspace</div>
+                <h1 class="ea-hero-title">Outreach Otomatis <span>Tanpa Batas</span></h1>
+                <p class="ea-hero-sub">Riset target pakai AI, rotasi multi-akun SMTP terenkripsi AES-256-GCM, pengiriman chunked anti-timeout, dan sinkron penuh dengan TiDB Cloud.</p>
+                <div class="inline-actions" style="margin-top:16px;">
+                  <a href="#/search" class="btn btn-primary">Mulai Riset AI</a>
+                  <a href="#/send" class="btn btn-secondary">Monitor Kirim</a>
+                </div>
+              </div>
+              <div class="ea-hero-3d" data-3d-scope title="Geser untuk putar 360° · Klik untuk pulsa">
+                <canvas id="eaHome3D" data-rois-webgl data-shape="toroid" data-mood="calm" aria-label="Model 3D Studio Home"></canvas>
+                <div class="ea-3d-switcher">
+                  <button type="button" data-3d-shape="toroid" data-3d-target="eaHome3D" class="is-active">Toroid</button>
+                  <button type="button" data-3d-shape="crystal" data-3d-target="eaHome3D">Crystal</button>
+                  <button type="button" data-3d-shape="liquid" data-3d-target="eaHome3D">Liquid</button>
+                </div>
+              </div>
             </div>
           </header>
 
+          <div class="ea-step-strip" aria-label="Alur Kerja 4 Langkah">
+            <a href="#/search" class="ea-step-pill">
+              <span class="ea-step-num">1</span>
+              <div><div class="ea-step-label">Riset &amp; Target</div><div class="ea-step-sub">AI Finder / CSV</div></div>
+            </a>
+            <a href="#/composer" class="ea-step-pill">
+              <span class="ea-step-num">2</span>
+              <div><div class="ea-step-label">Tulis &amp; Lampiran</div><div class="ea-step-sub">Variabel &amp; PDF</div></div>
+            </a>
+            <a href="#/smtp" class="ea-step-pill">
+              <span class="ea-step-num">3</span>
+              <div><div class="ea-step-label">Pool SMTP</div><div class="ea-step-sub">Rotasi Terenkripsi</div></div>
+            </a>
+            <a href="#/send" class="ea-step-pill">
+              <span class="ea-step-num">4</span>
+              <div><div class="ea-step-label">Kirim Chunked</div><div class="ea-step-sub">Jeda &amp; Resume</div></div>
+            </a>
+          </div>
+
+          <div class="stat-grid">
+            <div class="stat-card ea-tilt">
+              <span class="stat-num" id="homeStatTargets">0</span>
+              <span class="stat-label">Target Penerima Siap Kirim</span>
+            </div>
+            <div class="stat-card ea-tilt">
+              <span class="stat-num" id="homeStatSenders">0</span>
+              <span class="stat-label">Akun di Pool Rotasi</span>
+            </div>
+            <div class="stat-card ea-tilt">
+              <span class="stat-num" id="homeStatDb">Off</span>
+              <span class="stat-label">Status Database TiDB</span>
+            </div>
+          </div>
+
           <div class="quick-grid">
-            <a class="quick-card" href="#/search">
+            <a class="quick-card ea-tilt" href="#/search">
               <div class="quick-icon">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                   stroke-linecap="round" stroke-linejoin="round">
                   <circle cx="11" cy="11" r="7" />
                   <line x1="20" y1="20" x2="16.65" y2="16.65" />
                 </svg>
               </div>
-              <h3>Search</h3>
-              <p>Riset target pakai AI Universal &amp; cari perusahaan otomatis.</p>
+              <h3>Search &amp; AI Riset</h3>
+              <p>Riset target pakai AI Universal &amp; ekstrak email perusahaan otomatis.</p>
             </a>
-            <a class="quick-card" href="#/recipients">
+            <a class="quick-card ea-tilt" href="#/recipients">
               <div class="quick-icon">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                   stroke-linecap="round" stroke-linejoin="round">
                   <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
                   <circle cx="9" cy="7" r="4" />
@@ -253,50 +367,54 @@
                 </svg>
               </div>
               <h3>Daftar Target</h3>
-              <p>Upload CSV atau paste daftar email penerima.</p>
+              <p>Upload CSV, paste Excel, atau sinkron daftar target dari TiDB.</p>
             </a>
-            <a class="quick-card" href="#/composer">
+            <a class="quick-card ea-tilt" href="#/composer">
               <div class="quick-icon">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                   stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 20h9" />
                   <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z" />
                 </svg>
               </div>
               <h3>Tulis Email</h3>
-              <p>Template variabel, lampiran PDF, dan live preview.</p>
+              <p>Template dinamis, lampiran CV/Proposal PDF, dan live preview instan.</p>
             </a>
-            <a class="quick-card" href="#/send">
+            <a class="quick-card ea-tilt" href="#/send">
               <div class="quick-icon">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                   stroke-linecap="round" stroke-linejoin="round">
                   <path d="M22 2L11 13" />
                   <path d="M22 2l-7 20-4-9-9-4z" />
                 </svg>
               </div>
-              <h3>Kirim</h3>
-              <p>Atur jeda anti-spam, rotasi akun, lalu pantau progres.</p>
+              <h3>Kirim &amp; Monitor</h3>
+              <p>Atur jeda anti-spam, rotasi akun, jeda/lanjutkan campaign real-time.</p>
             </a>
-          </div>
-
-          <div class="stat-grid">
-            <div class="stat-card">
-              <span class="stat-num" id="homeStatTargets">0</span>
-              <span class="stat-label">Target Penerima Siap Kirim</span>
-            </div>
-            <div class="stat-card">
-              <span class="stat-num" id="homeStatSenders">0</span>
-              <span class="stat-label">Akun di Pool Rotasi</span>
-            </div>
-            <div class="stat-card">
-              <span class="stat-num" id="homeStatDb">Off</span>
-              <span class="stat-label">Status Database TiDB</span>
-            </div>
           </div>
         </div>
 
         <!-- ============ PAGE: SEARCH (AI RISET + CARI PERUSAHAAN) ============ -->
         <div class="page" id="page-search" data-page="search">
+          <header class="ea-studio-hero">
+            <img src="/media/email-relay.jpg" alt="" class="ea-hero-bg" loading="lazy" />
+            <div class="ea-hero-sheen" aria-hidden="true"></div>
+            <div class="ea-hero-inner">
+              <div class="ea-hero-copy">
+                <div class="ea-eyebrow"><span class="ea-live-dot"></span> Langkah 1 · Discovery Engine</div>
+                <h1 class="ea-hero-title">Riset Target &amp; Ekstraksi Kontak</h1>
+                <p class="ea-hero-sub">Gunakan AI Universal untuk merancang email sekaligus mencari target, atau jalankan crawler perusahaan otomatis.</p>
+              </div>
+              <div class="ea-hero-3d" data-3d-scope>
+                <canvas id="eaSearch3D" data-rois-webgl data-shape="crystal" data-mood="calm" aria-label="Model 3D Discovery"></canvas>
+                <div class="ea-3d-switcher">
+                  <button type="button" data-3d-shape="crystal" data-3d-target="eaSearch3D" class="is-active">Crystal</button>
+                  <button type="button" data-3d-shape="toroid" data-3d-target="eaSearch3D">Toroid</button>
+                  <button type="button" data-3d-shape="liquid" data-3d-target="eaSearch3D">Liquid</button>
+                </div>
+              </div>
+            </div>
+          </header>
           <!-- UNIVERSAL AI ASSISTANT -->
           <section class="card card-full card-ai" id="sec-ai">
             <div class="card-header">
@@ -662,6 +780,25 @@ Hormat saya,
 
         <!-- ============ PAGE: KIRIM & MONITOR ============ -->
         <div class="page" id="page-send" data-page="send">
+          <header class="ea-studio-hero">
+            <img src="/media/email-relay.jpg" alt="" class="ea-hero-bg" loading="lazy" />
+            <div class="ea-hero-sheen" aria-hidden="true"></div>
+            <div class="ea-hero-inner">
+              <div class="ea-hero-copy">
+                <div class="ea-eyebrow"><span class="ea-live-dot"></span> Langkah 4 · Chunked Delivery Engine</div>
+                <h1 class="ea-hero-title">Pengiriman &amp; Monitor Campaign</h1>
+                <p class="ea-hero-sub">Kirim bertahap per tick dengan jeda anti-spam, jeda/lanjutkan kapan saja tanpa takut serverless timeout.</p>
+              </div>
+              <div class="ea-hero-3d" data-3d-scope>
+                <canvas id="eaSend3D" data-rois-webgl data-shape="liquid" data-mood="calm" aria-label="Model 3D Pengiriman"></canvas>
+                <div class="ea-3d-switcher">
+                  <button type="button" data-3d-shape="liquid" data-3d-target="eaSend3D" class="is-active">Liquid</button>
+                  <button type="button" data-3d-shape="toroid" data-3d-target="eaSend3D">Toroid</button>
+                  <button type="button" data-3d-shape="crystal" data-3d-target="eaSend3D">Crystal</button>
+                </div>
+              </div>
+            </div>
+          </header>
           <!-- STEP 4: SEND & MONITOR -->
           <section class="card card-full" id="sec-send">
             <div class="card-header">
@@ -673,7 +810,7 @@ Hormat saya,
               </div>
             </div>
 
-            <div class="form-group" style="background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px;">
+            <div class="form-group ea-quick-list-box">
               <label for="quickSendList">Sudah Punya List? Paste Langsung di Sini untuk Kirim Cepat (Opsional)</label>
               <div class="inline-actions" style="align-items: stretch;">
                 <textarea id="quickSendList" rows="2" style="flex: 1; min-height: 44px;"
@@ -882,7 +1019,45 @@ Hormat saya,
     </div>
   </div>
 
-  <script src="/app.js?v=1.2.0" defer></script>
+  <!-- THUMB-FIRST MOBILE BOTTOM DOCK -->
+  <nav class="ea-mobile-dock" aria-label="Navigasi Cepat Bawah">
+    <a href="#/home" data-page="home" class="active">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8" /><path d="M5 10v10h14V10" /></svg>
+      <span>Home</span>
+    </a>
+    <a href="#/search" data-page="search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7" /><line x1="20" y1="20" x2="16.65" y2="16.65" /></svg>
+      <span>Search</span>
+    </a>
+    <a href="#/recipients" data-page="recipients">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /></svg>
+      <span>Target</span>
+    </a>
+    <a href="#/composer" data-page="composer">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
+      <span>Tulis</span>
+    </a>
+    <a href="#/send" data-page="send">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13" /><path d="M22 2l-7 20-4-9-9-4z" /></svg>
+      <span>Kirim</span>
+    </a>
+  </nav>
+
+  <!-- COMMAND PALETTE (CTRL+K) -->
+  <div id="eaCmdBackdrop" class="ea-cmd-backdrop" role="dialog" aria-modal="true" aria-labelledby="eaCmdLabel">
+    <div class="ea-cmd-dialog">
+      <div class="ea-cmd-input-wrap">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7" /><line x1="20" y1="20" x2="16.65" y2="16.65" /></svg>
+        <input id="eaCmdInput" type="text" class="ea-cmd-input" placeholder="Cari halaman atau ganti tema..." aria-label="Cari perintah" />
+        <span id="eaCmdLabel" class="ea-cmd-kbd">Esc</span>
+      </div>
+      <div id="eaCmdList" class="ea-cmd-list" role="listbox"></div>
+    </div>
+  </div>
+
+  <script src="/js/studio-webgl-3d.js?v=2.0.1" defer></script>
+  <script src="/js/studio-ux.js?v=2.0.1" defer></script>
+  <script src="/app.js?v=2.0.1" defer></script>
 </body>
 
 </html>
