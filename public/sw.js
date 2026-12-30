@@ -1,12 +1,12 @@
-const CACHE_NAME = 'email-aja-v13';
+const CACHE_NAME = 'email-aja-v14';
 const APP_SHELL = [
   '/',
-  '/css/rois-tokens.css',
-  '/styles.css',
-  '/js/theme-init.js',
-  '/js/studio-webgl-3d.js',
-  '/js/studio-ux.js',
-  '/app.js',
+  '/css/rois-tokens.css?v=20261230v1',
+  '/styles.css?v=2.0.2',
+  '/js/theme-init.js?v=2.0.2',
+  '/js/studio-webgl-3d.js?v=2.0.2',
+  '/js/studio-ux.js?v=2.0.2',
+  '/app.js?v=2.0.2',
   '/media/email-hero.jpg',
   '/media/email-relay.jpg',
   '/manifest.json',
@@ -60,9 +60,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Aset statis: cache-first + revalidate di belakang (stale-while-revalidate)
+  // Aset statis: exact URL match (query ?v= wajib menembus cache lama) + stale-while-revalidate
   event.respondWith(
-    caches.match(request, { ignoreSearch: true }).then((cached) => {
+    caches.match(request).then((cached) => {
       const network = fetch(request)
         .then((res) => {
           if (isCacheable(res)) {
