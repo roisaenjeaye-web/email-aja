@@ -1,9 +1,14 @@
-const CACHE_NAME = 'email-aja-v11';
+const CACHE_NAME = 'email-aja-v13';
 const APP_SHELL = [
   '/',
   '/css/rois-tokens.css',
   '/styles.css',
+  '/js/theme-init.js',
+  '/js/studio-webgl-3d.js',
+  '/js/studio-ux.js',
   '/app.js',
+  '/media/email-hero.jpg',
+  '/media/email-relay.jpg',
   '/manifest.json',
   '/icon.svg',
   '/icon-192.png',
