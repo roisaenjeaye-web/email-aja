@@ -122,7 +122,7 @@ function navigateTo(page, { silent = false, keepScroll = false } = {}) {
   document.querySelectorAll('.page').forEach((p) => {
     p.classList.toggle('active', p.dataset.page === target);
   });
-  document.querySelectorAll('.sb-link').forEach((a) => {
+  document.querySelectorAll('.sb-link, .ea-mobile-dock a[data-page]').forEach((a) => {
     a.classList.toggle('active', a.dataset.page === target);
   });
 
@@ -1661,6 +1661,10 @@ function renderAuthUI() {
     if (isAdmin && state.page === 'admin') {
       loadAdminOverview();
     }
+    if (!state.activeCampaignChecked) {
+      state.activeCampaignChecked = true;
+      checkActiveCampaignOnLoad();
+    }
   } else {
     bar.classList.add('hidden');
     adminSec.classList.add('hidden');
@@ -2139,6 +2143,7 @@ async function pauseChunkedCampaign() {
 }
 
 async function checkActiveCampaignOnLoad() {
+  if (!state.dbConnected || !state.user) return;
   try {
     const res = await fetch('/api/campaigns/active');
     if (!res.ok) return;
