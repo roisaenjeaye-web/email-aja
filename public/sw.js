@@ -1,14 +1,14 @@
-const CACHE_NAME = 'email-aja-v15';
+const CACHE_NAME = 'email-aja-v16';
 const APP_SHELL = [
   '/',
   '/css/rois-tokens.css?v=20261230v1',
-  '/styles.css?v=2.1.0',
-  '/css/email-telemetry-v2.css?v=2.1.0',
-  '/js/theme-init.js?v=2.1.0',
-  '/js/studio-webgl-3d.js?v=2.1.0',
-  '/js/studio-ux.js?v=2.1.0',
-  '/js/email-telemetry-lab.js?v=2.1.0',
-  '/app.js?v=2.1.0',
+  '/styles.css?v=2.1.1',
+  '/css/email-telemetry-v2.css?v=2.1.1',
+  '/js/theme-init.js?v=2.1.1',
+  '/js/studio-webgl-3d.js?v=2.1.1',
+  '/js/studio-ux.js?v=2.1.1',
+  '/js/email-telemetry-lab.js?v=2.1.1',
+  '/app.js?v=2.1.1',
   '/media/email-hero.jpg',
   '/media/email-relay.jpg',
   '/manifest.json',
